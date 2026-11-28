@@ -351,6 +351,7 @@ qt_add_qml_module(opennow-qt
         qml/desktop/settings/pages/DesktopSettingsSubscriptionPage.qml
         qml/desktop/settings/pages/DesktopSettingsUpdatesPage.qml
         qml/desktop/shell/DesktopApp.qml
+        qml/desktop/shell/DesktopChatToast.qml
         qml/desktop/shell/DesktopAccountSwitcher.qml
         qml/desktop/shell/DesktopCommandPalette.qml
         qml/desktop/shell/DesktopShell.qml

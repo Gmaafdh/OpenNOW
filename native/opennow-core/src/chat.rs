@@ -183,12 +183,16 @@ impl ChatService {
     pub fn new(data_dir: &Path, events: mpsc::Sender<Value>) -> Result<Self, String> {
         let path = data_dir.join("chat.json");
         let store = Arc::new(Mutex::new(Store::load(&path)));
-        let listener =
-            TcpListener::bind("0.0.0.0:0").map_err(|error| format!("chat listener: {error}"))?;
+        // Chat must never stop the core from starting: without a listening
+        // socket the tabs still render, peers simply cannot dial this install.
+        let listener = TcpListener::bind("0.0.0.0:0")
+            .or_else(|_| TcpListener::bind("127.0.0.1:0"))
+            .ok();
         let port = listener
-            .local_addr()
-            .map_err(|error| format!("chat listener address: {error}"))?
-            .port();
+            .as_ref()
+            .and_then(|socket| socket.local_addr().ok())
+            .map(|address| address.port())
+            .unwrap_or(0);
         let service = Self {
             store: Arc::clone(&store),
             path,
@@ -196,7 +200,9 @@ impl ChatService {
             events,
             stopped: Arc::new(AtomicBool::new(false)),
         };
-        service.spawn_listener(listener);
+        if let Some(socket) = listener {
+            service.spawn_listener(socket);
+        }
         service.spawn_beacon();
         Ok(service)
     }

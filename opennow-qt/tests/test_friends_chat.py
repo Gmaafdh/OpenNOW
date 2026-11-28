@@ -20,6 +20,7 @@ STORE = (QT / "qml" / "state" / "ShellStore.qml").read_text(encoding="utf-8")
 CORE_MAIN = (ROOT / "native" / "opennow-core" / "src" / "main.rs").read_text(encoding="utf-8")
 CORE_CHAT = (ROOT / "native" / "opennow-core" / "src" / "chat.rs").read_text(encoding="utf-8")
 LOCALES = json.loads((ROOT / "locales" / "en.json").read_text(encoding="utf-8"))
+MANIFEST = (QT / "cmake" / "QmlModule.cmake").read_text(encoding="utf-8")
 
 
 class FriendsChatSurfaceTest(unittest.TestCase):
@@ -64,6 +65,8 @@ class FriendsChatCoreTest(unittest.TestCase):
         self.assertIn("fn talk_to", CORE_CHAT)
         self.assertIn("PENDING_TTL_MS", CORE_CHAT)
         self.assertIn('json!({"t":"ack"', CORE_CHAT)
+        # A refused listening socket must not stop the core from starting.
+        self.assertIn('TcpListener::bind("127.0.0.1:0")', CORE_CHAT)
 
     def test_incoming_frames_name_their_sender(self) -> None:
         # A "msg" frame carries the message id in "id" and the sender in "from";
@@ -78,6 +81,12 @@ class FriendsChatCoreTest(unittest.TestCase):
         self.assertIn("remote: &str,", CORE_CHAT)
         self.assertIn(".peer_addr()", CORE_CHAT)
         self.assertIn("fn merge_peer(", CORE_CHAT)
+
+    def test_new_qml_files_are_in_the_module_manifest(self) -> None:
+        # An unlisted QML file builds fine but fails at runtime with
+        # "DesktopChatToast is not a type", which takes the whole shell down.
+        self.assertIn("qml/desktop/shell/DesktopChatToast.qml", MANIFEST)
+        self.assertIn("qml/desktop/friends/DesktopFriendsScreen.qml", MANIFEST)
 
     def test_pending_requests_survive_a_restart(self) -> None:
         self.assertIn('"pending": self.pending.clone(),', CORE_CHAT)
