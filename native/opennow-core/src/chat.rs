@@ -555,7 +555,9 @@ fn call(client: &Client, url: &str, payload: &Value) -> Result<Value, (String, S
     let sent = client.post(url).json(payload).send();
     let response = sent.map_err(|error| offline(format!("Chat server unreachable: {error}")))?;
     let status = response.status();
-    let text = response.text().map_err(|error| offline(error.to_string()))?;
+    let text = response
+        .text()
+        .map_err(|error| offline(error.to_string()))?;
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if !status.is_success() || value["ok"] != json!(true) {
         let code = value["error"]["code"].as_str().unwrap_or("chat_relay");
@@ -776,7 +778,10 @@ fn accept_inbox(store: &mut Store, inbox: &[Value]) -> Vec<String> {
         }
         let text = sanitize_text(message["text"].as_str().unwrap_or(""));
         let stamp = message["tsMs"].as_u64().unwrap_or_else(now_ms);
-        let name = message["fromName"].as_str().unwrap_or("A friend").to_owned();
+        let name = message["fromName"]
+            .as_str()
+            .unwrap_or("A friend")
+            .to_owned();
         let duplicate = {
             let list = store.threads.entry(peer_id.clone()).or_default();
             let seen = list
@@ -939,8 +944,14 @@ mod tests {
 
     #[test]
     fn endpoint_accepts_an_origin_or_the_function_url() {
-        assert_eq!(endpoint("https://relay.vercel.app"), "https://relay.vercel.app/api/chat");
-        assert_eq!(endpoint("https://relay.vercel.app/"), "https://relay.vercel.app/api/chat");
+        assert_eq!(
+            endpoint("https://relay.vercel.app"),
+            "https://relay.vercel.app/api/chat"
+        );
+        assert_eq!(
+            endpoint("https://relay.vercel.app/"),
+            "https://relay.vercel.app/api/chat"
+        );
         assert_eq!(
             endpoint("https://relay.vercel.app/api/chat"),
             "https://relay.vercel.app/api/chat"
@@ -993,7 +1004,9 @@ mod tests {
     #[test]
     fn collected_mail_lands_once_and_counts_as_unread() {
         let mut store = Store::default();
-        store.friends.push(json!({"id":"peer-1","name":"Peer","unread":0}));
+        store
+            .friends
+            .push(json!({"id":"peer-1","name":"Peer","unread":0}));
         let inbox = vec![
             json!({"id":"m1","from":"peer-1","fromName":"Peer","text":"hi","tsMs":5}),
             json!({"id":"m1","from":"peer-1","fromName":"Peer","text":"hi","tsMs":5}),
@@ -1036,20 +1049,25 @@ mod tests {
         service.configure("", "").expect("configure");
         {
             let mut store = service.store.lock().expect("chat store poisoned");
-            store.friends.push(json!({"id":"peer-1","name":"Peer","unread":0}));
+            store
+                .friends
+                .push(json!({"id":"peer-1","name":"Peer","unread":0}));
         }
         let message = service.send("peer-1", "  ready?  ").expect("send");
         assert_eq!(message["text"], json!("ready?"));
         assert_eq!(message["delivered"], json!(false));
         let written = std::fs::read_to_string(directory.join("chat.json")).expect("chat.json");
-        assert!(written.contains("ready?"), "the message never reached the disk");
+        assert!(
+            written.contains("ready?"),
+            "the message never reached the disk"
+        );
         let state = service.state();
         assert_eq!(state["configured"], json!(false));
         assert_eq!(state["threads"]["peer-1"][0]["text"], json!("ready?"));
-        let refused = service.send("peer-9", "hi");
-        assert_eq!(refused.err().map(|(code, _)| code), Some("chat_not_friends".to_owned()));
-        let short = service.search("a");
-        assert_eq!(short.err().map(|(code, _)| code), Some("chat_query_short".to_owned()));
+        let refused = service.send("peer-9", "hi").err().map(|(code, _)| code);
+        assert_eq!(refused, Some("chat_not_friends".to_owned()));
+        let short = service.search("a").err().map(|(code, _)| code);
+        assert_eq!(short, Some("chat_query_short".to_owned()));
         drop(service);
         let _ = std::fs::remove_dir_all(&directory);
     }
