@@ -48,6 +48,7 @@ jobs:
           npm run locales:check 2>&1 | tee ci-logs/locales-check.log
           node --test scripts/check-translations.test.mjs scripts/check-keyboard-layouts.test.mjs \
             2>&1 | tee ci-logs/node-tests.log
+          node --test server/tests/chat.test.mjs 2>&1 | tee ci-logs/chat-relay-tests.log
       - name: Publish source check failures
         if: failure()
         shell: bash

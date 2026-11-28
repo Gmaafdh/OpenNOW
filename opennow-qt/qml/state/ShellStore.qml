@@ -4249,13 +4249,37 @@ QtObject {
     }
 
     // ── OpenNOW chat ────────────────────────────────────────────────────
+    // Friends, presence and messages live in the core, which talks to the relay
+    // you host (see server/ at the root of the repository). The shell renders
+    // chatState and asks for actions; answers arrive as chat.changed events, so
+    // nothing here waits on the network.
     property var chatState: ({})
-    readonly property int chatUnread: chatState && chatState.unreadTotal
-        ? Number(chatState.unreadTotal) : 0
+    property bool chatPanelOpen: false
+    property string chatPanelPeer: ""
     property double chatLastIncomingTs: 0
     property var chatKnownRequests: []
+    property bool chatRequestsSeeded: false
+    property string chatPresenceKey: ""
+    property int chatPresencePosition: -1
     signal chatMessageReceived(string peerName, string preview)
     signal chatFriendRequestReceived(string peerName)
+
+    readonly property int chatUnread: chatState && chatState.unreadTotal
+        ? Number(chatState.unreadTotal) : 0
+    readonly property var chatFriends: (chatState && chatState.friends) || []
+    readonly property var chatPending: (chatState && chatState.pending) || []
+    readonly property var chatSearchState: (chatState && chatState.search) || ({})
+    readonly property string chatServerUrl: chatState ? String(chatState.serverUrl || "") : ""
+    readonly property bool chatConnected: Boolean(chatState && chatState.connected)
+    readonly property string chatError: chatState ? String(chatState.error || "") : ""
+
+    property Timer chatPresenceTimer: Timer {
+        interval: 15000
+        repeat: true
+        running: root.ready
+        triggeredOnStart: true
+        onTriggered: root.publishChatPresence()
+    }
 
     function chatName() {
         if (authSession && authSession.user && authSession.user.displayName)
@@ -4263,19 +4287,81 @@ QtObject {
         return qsTr("OpenNOW player")
     }
     function chatStart() {
+        // The core does not persist what we are playing, so after a restart the
+        // relay would keep the last published activity until it expires. Clearing
+        // the key makes the next timer tick say it again.
+        chatPresenceKey = ""
+        chatPresencePosition = -1
         CoreClient.request("chat.start", {name: chatName()}, 5000)
+    }
+    function chatConfigure(url) {
+        CoreClient.request("chat.configure", {url: String(url || "").trim(), name: chatName()}, 8000)
+    }
+    function chatSearch(query) {
+        CoreClient.request("chat.search", {query: String(query || "").trim()}, 8000)
     }
     function chatSend(peerId, text) {
         CoreClient.request("chat.send", {peerId: peerId, text: text}, 8000)
     }
-    function chatRequestFriend(peerId, endpoint) {
-        CoreClient.request("chat.request", {peerId: peerId || "", endpoint: endpoint || ""}, 8000)
+    function chatRequestFriend(peerId, name) {
+        CoreClient.request("chat.request", {peerId: peerId, name: name || ""}, 8000)
     }
     function chatRespond(peerId, accept) {
         CoreClient.request("chat.respond", {peerId: peerId, accept: accept === true}, 8000)
     }
+    function chatRemoveFriend(peerId) {
+        CoreClient.request("chat.remove", {peerId: peerId}, 8000)
+    }
     function chatMarkRead(peerId) {
         CoreClient.request("chat.markRead", {peerId: peerId}, 5000)
+    }
+    function publishChatPresence() {
+        if (!ready)
+            return
+        const session = activeSession
+        const kind = !session ? "idle"
+            : Number(session.status || 0) >= 3 ? "streaming"
+            : Number(session.queuePosition || 0) > 0 ? "queued" : "starting"
+        const title = kind === "idle" ? ""
+            : selectedGame ? String(selectedGame.title || "")
+            : String(session.appId || "GeForce NOW")
+        const position = kind === "queued" ? Number(session.queuePosition || 0) : 0
+        const key = kind + "|" + title
+        if (key === chatPresenceKey && position === chatPresencePosition)
+            return
+        chatPresenceKey = key
+        chatPresencePosition = position
+        CoreClient.request("chat.presence",
+            {kind: kind, title: title, queuePosition: position}, 5000)
+    }
+    function chatStatusLabel(friend) {
+        const presence = friend && friend.presence ? friend.presence : null
+        if (!presence || presence.online !== true)
+            return qsTr("Offline")
+        const title = presence.title ? String(presence.title) : ""
+        if (presence.kind === "streaming")
+            return title === "" ? qsTr("In a game") : qsTr("Playing %1").arg(title)
+        if (presence.kind === "queued") {
+            const position = Number(presence.queuePosition || 0)
+            if (title === "")
+                return position > 0 ? qsTr("In queue at %1").arg(position) : qsTr("In queue")
+            return position > 0 ? qsTr("In queue for %1 at %2").arg(title).arg(position)
+                : qsTr("In queue for %1").arg(title)
+        }
+        if (presence.kind === "starting")
+            return title === "" ? qsTr("Starting a session") : qsTr("Starting %1").arg(title)
+        return qsTr("Online")
+    }
+    function openChatWith(peerId) {
+        chatPanelPeer = String(peerId || "")
+        chatPanelOpen = true
+        if (chatPanelPeer !== "")
+            chatMarkRead(chatPanelPeer)
+    }
+    function toggleChatPanel() {
+        chatPanelOpen = !chatPanelOpen
+        if (chatPanelOpen && chatPanelPeer !== "")
+            chatMarkRead(chatPanelPeer)
     }
     function acceptChatState(state) {
         if (!state || typeof state !== "object")
@@ -4285,16 +4371,23 @@ QtObject {
         const stamp = incoming && incoming.tsMs ? Number(incoming.tsMs) : 0
         if (incoming && stamp > chatLastIncomingTs) {
             chatLastIncomingTs = stamp
-            chatMessageReceived(String(incoming.peerName || qsTr("A friend")),
-                String(incoming.text || ""))
+            if (chatPanelOpen && chatPanelPeer === String(incoming.peerId || ""))
+                chatMarkRead(chatPanelPeer)
+            else
+                chatMessageReceived(String(incoming.peerName || qsTr("A friend")),
+                    String(incoming.text || ""))
         }
         const requests = (state.pending || []).filter(entry => entry.dir === "incoming")
+        const seen = []
         for (const request of requests) {
-            if (chatKnownRequests.indexOf(request.id) !== -1)
-                continue
-            chatKnownRequests = chatKnownRequests.concat([request.id])
-            chatFriendRequestReceived(String(request.name || qsTr("An OpenNOW player")))
+            seen.push(String(request.id))
+            if (chatRequestsSeeded && chatKnownRequests.indexOf(String(request.id)) === -1)
+                chatFriendRequestReceived(String(request.name || qsTr("An OpenNOW player")))
         }
+        // The first snapshot only teaches us what was already waiting: announcing
+        // a request from last week every launch is noise, not a notification.
+        chatRequestsSeeded = true
+        chatKnownRequests = seen
     }
     onReadyChanged: if (ready) chatStart()
     onAuthSessionChanged: if (ready) chatStart()

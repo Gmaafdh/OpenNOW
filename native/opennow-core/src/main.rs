@@ -436,7 +436,7 @@ fn dispatch(
                 ));
             }
             Ok((
-                json!({"protocolVersion":PROTOCOL_VERSION, "coreVersion":version::APPLICATION_VERSION, "capabilities":["settings", "gfn.deviceAuth", "gfn.providers", "gfn.publicCatalog", "catalog.storePages.v1", "catalog.libraryPages.v1", "catalog.metadata.v1", "account.syncObservation.v1", "account.pushInvalidation.v1", "catalog.languages.v1", "queue.servers.v1", "auth.accountPicker.v1", "catalog.storeLocal.v1", "gfn.accountLibrary", "gfn.regions", "gfn.subscription", "gfn.cloudmatch", "sessionProxy", "session.terminalCleanup.v1", "catalogArtworkCache.v1", "nativeStreamer.v7", "nativeStreamer.ownedNvstNegotiation", "nativeStreamer.dynamicSurface", "nativeStreamer.acceptanceEvidence", "liveAcceptance.v1", "osCredentialStore", "electronAccountMigration", "redactedDiagnostics", "mediaLibrary", "githubUpdateDiscovery", "discordRpc", "feedback", "bugReports", "automaticBugReports.v2", "social.capabilitySurface", "chat.v1"]}),
+                json!({"protocolVersion":PROTOCOL_VERSION, "coreVersion":version::APPLICATION_VERSION, "capabilities":["settings", "gfn.deviceAuth", "gfn.providers", "gfn.publicCatalog", "catalog.storePages.v1", "catalog.libraryPages.v1", "catalog.metadata.v1", "account.syncObservation.v1", "account.pushInvalidation.v1", "catalog.languages.v1", "queue.servers.v1", "auth.accountPicker.v1", "catalog.storeLocal.v1", "gfn.accountLibrary", "gfn.regions", "gfn.subscription", "gfn.cloudmatch", "sessionProxy", "session.terminalCleanup.v1", "catalogArtworkCache.v1", "nativeStreamer.v7", "nativeStreamer.ownedNvstNegotiation", "nativeStreamer.dynamicSurface", "nativeStreamer.acceptanceEvidence", "liveAcceptance.v1", "osCredentialStore", "electronAccountMigration", "redactedDiagnostics", "mediaLibrary", "githubUpdateDiscovery", "discordRpc", "feedback", "bugReports", "automaticBugReports.v2", "social.capabilitySurface", "chat.v2"]}),
                 None,
             ))
         }
@@ -445,18 +445,22 @@ fn dispatch(
             core.chat.set_name(params["name"].as_str().unwrap_or(""));
             Ok((core.chat.state(), None))
         }
-        "chat.send" => core
+        "chat.configure" => core
             .chat
-            .send(
-                params["peerId"].as_str().unwrap_or(""),
-                params["text"].as_str().unwrap_or(""),
+            .configure(
+                params["url"].as_str().unwrap_or(""),
+                params["name"].as_str().unwrap_or(""),
             )
-            .map(|message| (message, Some(("chat.changed", core.chat.state())))),
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.search" => core
+            .chat
+            .search(params["query"].as_str().unwrap_or(""))
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
         "chat.request" => core
             .chat
             .request(
                 params["peerId"].as_str().unwrap_or(""),
-                params["endpoint"].as_str().unwrap_or(""),
+                params["name"].as_str().unwrap_or(""),
             )
             .map(|state| (state.clone(), Some(("chat.changed", state)))),
         "chat.respond" => core
@@ -466,10 +470,22 @@ fn dispatch(
                 params["accept"] == json!(true),
             )
             .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.remove" => core
+            .chat
+            .remove(params["peerId"].as_str().unwrap_or(""))
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.send" => core
+            .chat
+            .send(
+                params["peerId"].as_str().unwrap_or(""),
+                params["text"].as_str().unwrap_or(""),
+            )
+            .map(|message| (message, Some(("chat.changed", core.chat.state())))),
         "chat.markRead" => core
             .chat
             .mark_read(params["peerId"].as_str().unwrap_or(""))
             .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.presence" => Ok((core.chat.presence(params), None)),
         "app.status" => Ok((
             json!({"status":"ready", "version":version::APPLICATION_VERSION}),
             None,

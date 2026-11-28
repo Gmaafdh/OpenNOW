@@ -2,6 +2,9 @@ import QtQuick
 import QtQuick.Controls
 import OpenNOW
 
+// Friends: point the app at your relay, find people by account name, answer
+// requests, and see what your friends are doing. The conversation itself lives
+// in the chat panel that Ctrl+F opens, so this page never hosts a thread.
 FocusScope {
     id: root
     objectName: "desktopFriendsScreen"
@@ -10,507 +13,592 @@ FocusScope {
     Accessible.name: qsTr("Friends")
 
     readonly property var chat: ShellStore.chatState || ({})
-    readonly property var friends: chat.friends || []
-    readonly property var pending: chat.pending || []
-    readonly property var peers: chat.peers || []
-    readonly property var thread: chat.threads && root.selectedPeer
-        ? (chat.threads[root.selectedPeer] || []) : []
-    property string selectedPeer: ""
-    property bool addOpen: false
+    readonly property var friends: ShellStore.chatFriends
+    readonly property var pending: ShellStore.chatPending
+    readonly property var search: ShellStore.chatSearchState
+    readonly property int onlineCount: friends.filter(friend =>
+        friend.presence && friend.presence.online === true).length
 
-    readonly property color panelFill: Theme.lightMode ? "#F2F5FA" : "#E60B1320"
-    readonly property color cardFill: Theme.lightMode ? "#F0F3F8" : "#E617202D"
-
-    function selectedFriend() {
-        for (const friend of friends)
-            if (friend.id === root.selectedPeer)
-                return friend
-        return null
-    }
-    function isFriend(peerId) {
-        for (const friend of friends)
-            if (friend.id === peerId)
-                return true
-        return false
-    }
-    function isPending(peerId) {
-        for (const entry of pending)
-            if (entry.id === peerId)
-                return true
-        return false
-    }
-    function discoverablePeers() {
-        const rows = []
-        for (const peer of peers)
-            if (!isFriend(peer.id) && !isPending(peer.id))
-                rows.push(peer)
-        return rows
-    }
-    function openConversation(peerId) {
-        root.selectedPeer = peerId
-        ShellStore.chatMarkRead(peerId)
-        Qt.callLater(() => composer.forceActiveFocus())
-    }
-    function sendCurrent() {
-        const text = composer.text.trim()
-        if (!root.selectedPeer || text === "")
-            return
-        ShellStore.chatSend(root.selectedPeer, text)
-        composer.text = ""
-        composer.forceActiveFocus()
-    }
-
-    Row {
+    Flickable {
+        id: flick
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 24
+        contentWidth: width
+        contentHeight: column.implicitHeight + DesktopTokens.px(48)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
 
-        // ── Friends rail ────────────────────────────────────────────
-        Rectangle {
-            id: rail
-            width: 320
-            height: parent.height
-            radius: 24
-            color: root.panelFill
-            border.width: 1
-            border.color: DesktopTokens.seam
+        Column {
+            id: column
+            x: Math.max(DesktopTokens.px(24), (flick.width - DesktopTokens.px(720)) / 2)
+            y: DesktopTokens.px(24)
+            width: Math.min(flick.width - DesktopTokens.px(48), DesktopTokens.px(720))
+            spacing: DesktopTokens.px(16)
 
-            Column {
-                anchors.fill: parent
-                anchors.margins: 20
-                spacing: 14
-
-                Row {
-                    width: parent.width
-                    spacing: 10
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Friends")
-                        color: DesktopTokens.textHigh
-                        font.family: DesktopTokens.displayFont
-                        font.pixelSize: 24
-                        font.weight: Font.Black
-                    }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("%1 online").arg(friends.filter(friend => friend.online).length)
-                        color: DesktopTokens.textMuted
-                        font.family: DesktopTokens.bodyFont
-                        font.pixelSize: 13
-                    }
-                }
-
-                DesktopButton {
-                    id: addFriendButton
-                    objectName: "addFriendButton"
-                    width: parent.width
-                    text: root.addOpen ? qsTr("Hide adding friends") : qsTr("Add a friend")
-                    onClicked: {
-                        root.addOpen = !root.addOpen
-                        if (root.addOpen)
-                            Qt.callLater(() => peerList.forceActiveFocus())
-                    }
-                }
+            // ── the relay ────────────────────────────────────────────────
+            Rectangle {
+                width: parent.width
+                height: serverColumn.implicitHeight + DesktopTokens.px(40)
+                radius: 24
+                color: Theme.lightMode ? "#F2F5FA" : "#E60B1320"
+                border.width: 1
+                border.color: DesktopTokens.seam
 
                 Column {
-                    id: addPanel
-                    visible: root.addOpen
-                    width: parent.width
-                    spacing: 10
+                    id: serverColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: DesktopTokens.px(20)
+                    spacing: DesktopTokens.px(10)
 
                     Text {
-                        width: parent.width
-                        text: qsTr("Nearby OpenNOW players")
-                        color: DesktopTokens.textMuted
-                        font.family: DesktopTokens.monoFont
-                        font.pixelSize: 10
-                        font.weight: Font.Bold
-                        font.letterSpacing: 1.5
-                    }
-                    Item {
-                        width: parent.width
-                        height: peerList.count === 0 ? 72
-                            : Math.min(168, peerList.contentHeight)
-                        ListView {
-                        id: peerList
-                        objectName: "chatPeerList"
-                        anchors.fill: parent
-                        clip: true
-                        spacing: 6
-                        model: discoverablePeers()
-                        Accessible.name: qsTr("Nearby OpenNOW players")
-                        delegate: Row {
-                            required property var modelData
-                            width: peerList.width
-                            height: 40
-                            spacing: 10
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: peerList.width - 90
-                                text: String(modelData.name || qsTr("OpenNOW player"))
-                                color: DesktopTokens.textHigh
-                                font.family: DesktopTokens.bodyFont
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
-                            DesktopButton {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 80
-                                text: qsTr("Add")
-                                onClicked: ShellStore.chatRequestFriend(modelData.id, "")
-                            }
-                        }
-                        }
-                        Text {
-                            anchors.centerIn: parent
-                            visible: peerList.count === 0
-                            width: parent.width - 16
-                            text: qsTr("No one nearby right now. OpenNOW players on this computer or network appear here.")
-                            color: DesktopTokens.textMuted
-                            font.family: DesktopTokens.bodyFont
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
-                            horizontalAlignment: Text.AlignHCenter
-                        }
+                        text: qsTr("Chat server")
+                        color: DesktopTokens.textHigh
+                        font.family: DesktopTokens.displayFont
+                        font.pixelSize: DesktopTokens.px(17)
+                        font.weight: Font.ExtraBold
                     }
                     Text {
                         width: parent.width
-                        text: qsTr("Add by address")
+                        text: qsTr("Chat runs through a small relay you host. Paste its address here once on each PC — the backend in the server folder of this project deploys to Vercel.")
                         color: DesktopTokens.textMuted
-                        font.family: DesktopTokens.monoFont
-                        font.pixelSize: 10
-                        font.weight: Font.Bold
-                        font.letterSpacing: 1.5
+                        font.family: DesktopTokens.bodyFont
+                        font.pixelSize: DesktopTokens.px(12)
+                        wrapMode: Text.WordWrap
                     }
                     Row {
                         width: parent.width
-                        spacing: 10
+                        spacing: DesktopTokens.px(8)
+
                         TextField {
-                            id: endpointField
-                            objectName: "friendEndpointField"
-                            width: parent.width - 90
-                            height: 40
-                            placeholderText: qsTr("host:port of their OpenNOW")
-                            Accessible.name: qsTr("host:port of their OpenNOW")
-                            color: DesktopTokens.textHigh
+                            id: serverField
+                            objectName: "chatServerField"
+                            width: parent.width - DesktopTokens.px(96)
+                            height: DesktopTokens.px(40)
+                            text: ShellStore.chatServerUrl
+                            placeholderText: qsTr("https://your-app.vercel.app/api/chat")
                             placeholderTextColor: DesktopTokens.textMuted
-                            font.family: DesktopTokens.bodyFont
-                            font.pixelSize: 13
-                            leftPadding: 12
+                            color: DesktopTokens.textHigh
+                            font.family: DesktopTokens.monoFont
+                            font.pixelSize: DesktopTokens.px(12)
+                            selectByMouse: true
+                            verticalAlignment: TextInput.AlignVCenter
+                            leftPadding: DesktopTokens.px(12)
+                            rightPadding: DesktopTokens.px(12)
                             background: Rectangle {
                                 radius: 12
-                                color: root.cardFill
-                                border.width: 1
-                                border.color: endpointField.activeFocus ? DesktopTokens.focus : DesktopTokens.seamSoft
+                                color: DesktopTokens.raised
+                                border.width: serverField.activeFocus ? 2 : 1
+                                border.color: serverField.activeFocus
+                                    ? DesktopTokens.focus : DesktopTokens.seam
                             }
-                            Keys.onReturnPressed: addEndpoint.clicked()
+                            Accessible.name: qsTr("Chat server address")
+                            Keys.onReturnPressed: ShellStore.chatConfigure(serverField.text)
                         }
                         DesktopButton {
-                            id: addEndpoint
-                            width: 80
-                            height: 40
-                            text: qsTr("Add")
-                            onClicked: {
-                                const endpoint = endpointField.text.trim()
-                                if (endpoint === "")
-                                    return
-                                ShellStore.chatRequestFriend("", endpoint)
-                                endpointField.text = ""
-                            }
+                            objectName: "chatServerSave"
+                            width: DesktopTokens.px(88)
+                            height: DesktopTokens.px(40)
+                            text: qsTr("Save")
+                            primary: true
+                            onClicked: ShellStore.chatConfigure(serverField.text)
                         }
-                    }
-                }
-
-                Text {
-                    width: parent.width
-                    visible: pending.length > 0
-                    text: qsTr("Friend requests")
-                    color: DesktopTokens.textMuted
-                    font.family: DesktopTokens.monoFont
-                    font.pixelSize: 10
-                    font.weight: Font.Bold
-                    font.letterSpacing: 1.5
-                }
-                ListView {
-                    id: pendingList
-                    objectName: "chatPendingList"
-                    width: parent.width
-                    height: Math.min(150, contentHeight)
-                    clip: true
-                    spacing: 6
-                    model: pending
-                    Accessible.name: qsTr("Friend requests")
-                    delegate: Column {
-                        required property var modelData
-                        width: pendingList.width
-                        spacing: 6
-                        Row {
-                            width: parent.width
-                            spacing: 10
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width - 170
-                                text: modelData.dir === "outgoing"
-                                    ? qsTr("Waiting for %1").arg(modelData.name || "")
-                                    : String(modelData.name || qsTr("OpenNOW player"))
-                                color: DesktopTokens.textHigh
-                                font.family: DesktopTokens.bodyFont
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
-                            Row {
-                                visible: modelData.dir === "incoming"
-                                spacing: 6
-                                DesktopButton {
-                                    width: 78
-                                    text: qsTr("Accept")
-                                    primary: true
-                                    onClicked: ShellStore.chatRespond(modelData.id, true)
-                                }
-                                DesktopButton {
-                                    width: 78
-                                    text: qsTr("Decline")
-                                    onClicked: ShellStore.chatRespond(modelData.id, false)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Item {
-                    width: parent.width
-                    height: Math.max(120, parent.height - y)
-                    ListView {
-                    id: friendsList
-                    objectName: "friendsList"
-                    anchors.fill: parent
-                    clip: true
-                    spacing: 6
-                    model: friends
-                    Accessible.name: qsTr("Friends")
-                    delegate: ItemDelegate {
-                        id: friendRow
-                        required property var modelData
-                        readonly property bool current: modelData.id === root.selectedPeer
-                        width: friendsList.width
-                        height: 52
-                        padding: 0
-                        Accessible.name: modelData.name || qsTr("Friend")
-                        onClicked: root.openConversation(modelData.id)
-                        background: Rectangle {
-                            radius: 14
-                            color: friendRow.current ? DesktopTokens.raisedStrong : "transparent"
-                            border.width: friendRow.visualFocus ? 2 : 0
-                            border.color: DesktopTokens.focus
-                        }
-                        contentItem: Row {
-                            spacing: 10
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 34; height: 34; radius: 17
-                                color: DesktopTokens.raised
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: String(modelData.name || "?").charAt(0).toUpperCase()
-                                    color: DesktopTokens.textHigh
-                                    font.family: DesktopTokens.displayFont
-                                    font.pixelSize: 15
-                                    font.weight: Font.Black
-                                }
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: friendRow.width - 108
-                                text: String(modelData.name || qsTr("Friend"))
-                                color: DesktopTokens.textHigh
-                                font.family: DesktopTokens.bodyFont
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 8; height: 8; radius: 4
-                                color: modelData.online ? DesktopTokens.mint : DesktopTokens.seam
-                            }
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: (modelData.unread || 0) > 0
-                                width: unreadLabel.implicitWidth + 14; height: 20; radius: 10
-                                color: DesktopTokens.mint
-                                Text {
-                                    id: unreadLabel
-                                    anchors.centerIn: parent
-                                    text: String(modelData.unread || 0)
-                                    color: "#0A0D14"
-                                    font.family: DesktopTokens.monoFont
-                                    font.pixelSize: 11
-                                    font.weight: Font.Bold
-                                }
-                            }
-                        }
-                    }
                     }
                     Text {
-                        anchors.centerIn: parent
-                        visible: friendsList.count === 0
-                        width: parent.width - 24
-                        text: qsTr("No friends yet. Add an OpenNOW player nearby, or paste their address, and the two of you can chat right here.")
-                        color: DesktopTokens.textMuted
+                        objectName: "chatServerStatus"
+                        width: parent.width
+                        text: {
+                            if (!ShellStore.chatServerUrl)
+                                return qsTr("No server saved yet, so chat is off.")
+                            if (ShellStore.chatError !== "")
+                                return ShellStore.chatError
+                            return ShellStore.chatConnected
+                                ? qsTr("Connected as %1").arg(root.chat.selfName || ShellStore.chatName())
+                                : qsTr("Connecting…")
+                        }
+                        color: ShellStore.chatError !== ""
+                            ? (Theme.lightMode ? DesktopTokens.flightDeclined : DesktopTokens.danger)
+                            : DesktopTokens.textMuted
                         font.family: DesktopTokens.bodyFont
-                        font.pixelSize: 13
+                        font.pixelSize: DesktopTokens.px(12)
                         wrapMode: Text.WordWrap
-                        horizontalAlignment: Text.AlignHCenter
                     }
                 }
             }
-        }
 
-        // ── Conversation ────────────────────────────────────────────
-        Rectangle {
-            width: parent.width - rail.width - 24
-            height: parent.height
-            radius: 24
-            color: root.panelFill
-            border.width: 1
-            border.color: DesktopTokens.seam
+            // ── find people by account name ──────────────────────────────
+            Rectangle {
+                width: parent.width
+                height: addColumn.implicitHeight + DesktopTokens.px(40)
+                radius: 24
+                color: Theme.lightMode ? "#F2F5FA" : "#E60B1320"
+                border.width: 1
+                border.color: DesktopTokens.seam
 
-            Column {
-                anchors.fill: parent
-                anchors.margins: 20
-                spacing: 14
+                Column {
+                    id: addColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: DesktopTokens.px(20)
+                    spacing: DesktopTokens.px(10)
 
-                Row {
-                    width: parent.width
-                    spacing: 10
                     Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.selectedFriend() ? String(root.selectedFriend().name || qsTr("Friend"))
-                            : qsTr("Chat")
+                        text: qsTr("Add a friend")
                         color: DesktopTokens.textHigh
                         font.family: DesktopTokens.displayFont
-                        font.pixelSize: 20
-                        font.weight: Font.Black
+                        font.pixelSize: DesktopTokens.px(17)
+                        font.weight: Font.ExtraBold
                     }
                     Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: root.selectedFriend() !== null
-                        text: root.selectedFriend() && root.selectedFriend().online
-                            ? qsTr("Online") : qsTr("Away")
-                        color: root.selectedFriend() && root.selectedFriend().online
-                            ? (Theme.lightMode ? DesktopTokens.flightReady : DesktopTokens.mint)
-                            : DesktopTokens.textMuted
+                        width: parent.width
+                        text: qsTr("Type the account name they signed in with. OpenNOW searches your relay and you can send a request from the result.")
+                        color: DesktopTokens.textMuted
                         font.family: DesktopTokens.bodyFont
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
+                        font.pixelSize: DesktopTokens.px(12)
+                        wrapMode: Text.WordWrap
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: DesktopTokens.px(8)
+
+                        TextField {
+                            id: searchField
+                            objectName: "friendSearchField"
+                            width: parent.width - DesktopTokens.px(104)
+                            height: DesktopTokens.px(40)
+                            placeholderText: qsTr("Search by account name")
+                            placeholderTextColor: DesktopTokens.textMuted
+                            color: DesktopTokens.textHigh
+                            font.family: DesktopTokens.bodyFont
+                            font.pixelSize: DesktopTokens.px(13)
+                            selectByMouse: true
+                            verticalAlignment: TextInput.AlignVCenter
+                            leftPadding: DesktopTokens.px(12)
+                            rightPadding: DesktopTokens.px(12)
+                            background: Rectangle {
+                                radius: 12
+                                color: DesktopTokens.raised
+                                border.width: searchField.activeFocus ? 2 : 1
+                                border.color: searchField.activeFocus
+                                    ? DesktopTokens.focus : DesktopTokens.seam
+                            }
+                            Accessible.name: qsTr("Search by account name")
+                            Keys.onReturnPressed: ShellStore.chatSearch(searchField.text)
+                        }
+                        DesktopButton {
+                            objectName: "friendSearchButton"
+                            width: DesktopTokens.px(96)
+                            height: DesktopTokens.px(40)
+                            text: qsTr("Search")
+                            primary: true
+                            enabled: !root.search.busy && searchField.text.trim().length > 1
+                            onClicked: ShellStore.chatSearch(searchField.text)
+                        }
+                    }
+
+                    Item {
+                        width: parent.width
+                        height: root.search.busy === true
+                            ? DesktopTokens.px(24) : Math.max(0, Math.min(216, resultList.contentHeight))
+                        visible: root.search.busy === true || resultList.count > 0
+
+                        ListView {
+                            id: resultList
+                            objectName: "chatSearchResults"
+                            anchors.fill: parent
+                            clip: true
+                            spacing: 6
+                            model: root.search.results || []
+                            Accessible.name: qsTr("Search results")
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: resultList.width
+                                height: DesktopTokens.px(48)
+                                radius: 12
+                                color: DesktopTokens.raised
+                                border.width: 1
+                                border.color: DesktopTokens.seamSoft
+
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: DesktopTokens.px(12)
+                                    anchors.rightMargin: DesktopTokens.px(12)
+                                    spacing: DesktopTokens.px(10)
+
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 10
+                                        height: 10
+                                        radius: 5
+                                        color: modelData.presence && modelData.presence.online === true
+                                            ? (Theme.lightMode ? DesktopTokens.flightReady : DesktopTokens.mint)
+                                            : DesktopTokens.textFaint
+                                    }
+                                    Column {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - DesktopTokens.px(110)
+                                        spacing: 1
+                                        Text {
+                                            width: parent.width
+                                            text: String(modelData.name || qsTr("OpenNOW player"))
+                                            color: DesktopTokens.textHigh
+                                            font.family: DesktopTokens.bodyFont
+                                            font.pixelSize: DesktopTokens.px(13)
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: ShellStore.chatStatusLabel(modelData)
+                                            color: DesktopTokens.textMuted
+                                            font.family: DesktopTokens.bodyFont
+                                            font.pixelSize: DesktopTokens.px(11)
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                    DesktopButton {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        objectName: "chatSearchAdd"
+                                        width: DesktopTokens.px(80)
+                                        height: DesktopTokens.px(32)
+                                        text: qsTr("Add")
+                                        primary: true
+                                        onClicked: ShellStore.chatRequestFriend(modelData.id, modelData.name)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: root.search.busy === true
+                            text: qsTr("Searching…")
+                            color: DesktopTokens.textMuted
+                            font.family: DesktopTokens.bodyFont
+                            font.pixelSize: DesktopTokens.px(12)
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.search.error ? String(root.search.error) !== "" : false
+                        text: root.search.error ? String(root.search.error) : ""
+                        color: Theme.lightMode ? DesktopTokens.flightDeclined : DesktopTokens.danger
+                        font.family: DesktopTokens.bodyFont
+                        font.pixelSize: DesktopTokens.px(12)
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        width: parent.width
+                        visible: root.search.busy !== true && resultList.count === 0
+                            && String(root.search.query || "") !== "" && !root.search.error
+                        text: qsTr("Nobody on that relay has this name yet. They need to open OpenNOW once with the same server address.")
+                        color: DesktopTokens.textMuted
+                        font.family: DesktopTokens.bodyFont
+                        font.pixelSize: DesktopTokens.px(12)
+                        wrapMode: Text.WordWrap
                     }
                 }
+            }
 
-                Item {
-                    width: parent.width
-                    height: Math.max(80, parent.height - y - composerRow.height - 14)
-                    ListView {
-                    id: threadView
-                    objectName: "chatThread"
-                    anchors.fill: parent
-                    clip: true
-                    spacing: 8
-                    model: root.thread
-                    Accessible.name: qsTr("Conversation")
-                    onContentHeightChanged: if (contentHeight > height) contentY = contentHeight - height
-                    delegate: Item {
-                        required property var modelData
-                        readonly property bool mine: modelData.mine === true
-                        width: threadView.width
-                        height: bubble.implicitHeight + 4
-                        Rectangle {
-                            id: bubble
-                            anchors.right: mine ? parent.right : undefined
-                            anchors.left: mine ? undefined : parent.left
-                            width: Math.min(parent.width - 60, message.implicitWidth + 28)
-                            implicitHeight: message.implicitHeight + 20
-                            radius: 16
-                            color: mine ? Qt.rgba(DesktopTokens.mint.r, DesktopTokens.mint.g, DesktopTokens.mint.b, 0.18)
-                                : root.cardFill
-                            border.width: 1
-                            border.color: mine ? Qt.rgba(DesktopTokens.mint.r, DesktopTokens.mint.g, DesktopTokens.mint.b, 0.45)
-                                : DesktopTokens.seamSoft
-                            Text {
-                                id: message
-                                anchors.centerIn: parent
-                                width: parent.width - 28
-                                text: String(modelData.text || "")
-                                color: DesktopTokens.textHigh
-                                font.family: DesktopTokens.bodyFont
-                                font.pixelSize: 14
-                                lineHeight: 1.3
-                                wrapMode: Text.Wrap
+            // ── requests ─────────────────────────────────────────────────
+            Rectangle {
+                width: parent.width
+                height: requestColumn.implicitHeight + DesktopTokens.px(40)
+                visible: root.pending.length > 0
+                radius: 24
+                color: Theme.lightMode ? "#F2F5FA" : "#E60B1320"
+                border.width: 1
+                border.color: DesktopTokens.seam
+
+                Column {
+                    id: requestColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: DesktopTokens.px(20)
+                    spacing: DesktopTokens.px(10)
+
+                    Text {
+                        text: qsTr("Friend requests")
+                        color: DesktopTokens.textHigh
+                        font.family: DesktopTokens.displayFont
+                        font.pixelSize: DesktopTokens.px(17)
+                        font.weight: Font.ExtraBold
+                    }
+
+                    Item {
+                        width: parent.width
+                        height: Math.max(64, Math.min(180, pendingList.contentHeight))
+
+                        ListView {
+                            id: pendingList
+                            objectName: "chatPendingList"
+                            anchors.fill: parent
+                            clip: true
+                            spacing: 6
+                            model: root.pending
+                            Accessible.name: qsTr("Friend requests")
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: pendingList.width
+                                height: DesktopTokens.px(52)
+                                radius: 12
+                                color: DesktopTokens.raised
+                                border.width: 1
+                                border.color: DesktopTokens.seamSoft
+
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: DesktopTokens.px(12)
+                                    anchors.rightMargin: DesktopTokens.px(12)
+                                    spacing: DesktopTokens.px(10)
+
+                                    Column {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - DesktopTokens.px(180)
+                                        spacing: 1
+                                        Text {
+                                            width: parent.width
+                                            text: modelData.dir === "outgoing"
+                                                ? qsTr("Waiting for %1").arg(String(modelData.name || ""))
+                                                : String(modelData.name || qsTr("OpenNOW player"))
+                                            color: DesktopTokens.textHigh
+                                            font.family: DesktopTokens.bodyFont
+                                            font.pixelSize: DesktopTokens.px(13)
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            visible: modelData.dir !== "outgoing"
+                                            text: qsTr("Wants to chat with you")
+                                            color: DesktopTokens.textMuted
+                                            font.family: DesktopTokens.bodyFont
+                                            font.pixelSize: DesktopTokens.px(11)
+                                        }
+                                    }
+                                    Row {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: modelData.dir !== "outgoing"
+                                        spacing: 6
+                                        DesktopButton {
+                                            objectName: "chatRequestAccept"
+                                            width: DesktopTokens.px(78)
+                                            height: DesktopTokens.px(32)
+                                            text: qsTr("Accept")
+                                            primary: true
+                                            onClicked: ShellStore.chatRespond(modelData.id, true)
+                                        }
+                                        DesktopButton {
+                                            objectName: "chatRequestDecline"
+                                            width: DesktopTokens.px(78)
+                                            height: DesktopTokens.px(32)
+                                            text: qsTr("Decline")
+                                            onClicked: ShellStore.chatRespond(modelData.id, false)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                    }
-                    Text {
-                        anchors.centerIn: parent
-                        visible: threadView.count === 0 && root.selectedPeer !== ""
-                        width: parent.width - 32
-                        text: qsTr("No messages yet. Say hi!")
-                        color: DesktopTokens.textMuted
-                        font.family: DesktopTokens.bodyFont
-                        font.pixelSize: 13
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.WordWrap
-                    }
-                    Text {
-                        anchors.centerIn: parent
-                        visible: root.selectedPeer === ""
-                        width: parent.width - 32
-                        text: qsTr("Pick a friend on the left to start chatting. Messages stay on your computer and travel straight to their OpenNOW.")
-                        color: DesktopTokens.textMuted
-                        font.family: DesktopTokens.bodyFont
-                        font.pixelSize: 13
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.WordWrap
-                    }
                 }
+            }
 
-                Row {
-                    id: composerRow
-                    width: parent.width
-                    spacing: 10
-                    TextField {
-                        id: composer
-                        objectName: "chatComposer"
-                        width: parent.width - 100
-                        height: 44
-                        enabled: root.selectedPeer !== ""
-                        placeholderText: qsTr("Write a message…")
-                        Accessible.name: qsTr("Write a message")
-                        color: DesktopTokens.textHigh
-                        placeholderTextColor: DesktopTokens.textMuted
-                        font.family: DesktopTokens.bodyFont
-                        font.pixelSize: 14
-                        leftPadding: 14
-                        background: Rectangle {
-                            radius: 14
-                            color: root.cardFill
-                            border.width: 1
-                            border.color: composer.activeFocus ? DesktopTokens.focus : DesktopTokens.seamSoft
+            // ── friends ──────────────────────────────────────────────────
+            Rectangle {
+                width: parent.width
+                height: friendsColumn.implicitHeight + DesktopTokens.px(40)
+                radius: 24
+                color: Theme.lightMode ? "#F2F5FA" : "#E60B1320"
+                border.width: 1
+                border.color: DesktopTokens.seam
+
+                Column {
+                    id: friendsColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: DesktopTokens.px(20)
+                    spacing: DesktopTokens.px(10)
+
+                    Row {
+                        width: parent.width
+                        spacing: DesktopTokens.px(8)
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Friends")
+                            color: DesktopTokens.textHigh
+                            font.family: DesktopTokens.displayFont
+                            font.pixelSize: DesktopTokens.px(17)
+                            font.weight: Font.ExtraBold
                         }
-                        Keys.onReturnPressed: root.sendCurrent()
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: root.friends.length > 0
+                            width: onlineChip.implicitWidth + DesktopTokens.px(16)
+                            height: DesktopTokens.px(22)
+                            radius: 11
+                            color: DesktopTokens.raised
+                            border.width: 1
+                            border.color: DesktopTokens.seam
+                            Text {
+                                id: onlineChip
+                                anchors.centerIn: parent
+                                text: qsTr("%1 online").arg(root.onlineCount)
+                                color: DesktopTokens.textMuted
+                                font.family: DesktopTokens.bodyFont
+                                font.pixelSize: DesktopTokens.px(11)
+                            }
+                        }
                     }
-                    DesktopButton {
-                        id: sendButton
-                        objectName: "chatSend"
-                        width: 90
-                        height: 44
-                        text: qsTr("Send")
-                        primary: true
-                        enabled: root.selectedPeer !== "" && composer.text.trim() !== ""
-                        onClicked: root.sendCurrent()
+
+                    Item {
+                        width: parent.width
+                        height: Math.max(120, Math.min(420, friendsList.contentHeight))
+
+                        ListView {
+                            id: friendsList
+                            objectName: "friendsList"
+                            anchors.fill: parent
+                            clip: true
+                            spacing: 6
+                            model: root.friends
+                            Accessible.name: qsTr("Friends")
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property bool online: modelData.presence
+                                    && modelData.presence.online === true
+                                width: friendsList.width
+                                height: DesktopTokens.px(60)
+                                radius: 12
+                                color: friendArea.containsMouse
+                                    ? DesktopTokens.raisedStrong : DesktopTokens.raised
+                                border.width: 1
+                                border.color: DesktopTokens.seamSoft
+
+                                MouseArea {
+                                    id: friendArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: ShellStore.openChatWith(modelData.id)
+                                }
+
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: DesktopTokens.px(14)
+                                    anchors.rightMargin: DesktopTokens.px(12)
+                                    spacing: DesktopTokens.px(10)
+
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 10
+                                        height: 10
+                                        radius: 5
+                                        color: {
+                                            if (!online)
+                                                return DesktopTokens.textFaint
+                                            if (modelData.presence.kind === "queued")
+                                                return Theme.lightMode
+                                                    ? DesktopTokens.flightWarning : DesktopTokens.amber
+                                            return Theme.lightMode
+                                                ? DesktopTokens.flightReady : DesktopTokens.mint
+                                        }
+                                    }
+
+                                    Column {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - DesktopTokens.px(264)
+                                        spacing: 2
+                                        Text {
+                                            width: parent.width
+                                            text: String(modelData.name || qsTr("OpenNOW player"))
+                                            color: DesktopTokens.textHigh
+                                            font.family: DesktopTokens.bodyFont
+                                            font.pixelSize: DesktopTokens.px(14)
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            objectName: "friendActivity"
+                                            width: parent.width
+                                            text: ShellStore.chatStatusLabel(modelData)
+                                            color: DesktopTokens.textMuted
+                                            font.family: DesktopTokens.bodyFont
+                                            font.pixelSize: DesktopTokens.px(11)
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: Number(modelData.unread || 0) > 0
+                                        width: unreadLabel.implicitWidth + DesktopTokens.px(12)
+                                        height: DesktopTokens.px(20)
+                                        radius: 10
+                                        color: Theme.lightMode ? DesktopTokens.flightReady : DesktopTokens.mint
+                                        Text {
+                                            id: unreadLabel
+                                            anchors.centerIn: parent
+                                            text: Number(modelData.unread || 0) > 99
+                                                ? "99+" : String(modelData.unread)
+                                            color: Theme.lightMode ? "#FFFFFF" : "#06121A"
+                                            font.family: DesktopTokens.bodyFont
+                                            font.pixelSize: DesktopTokens.px(10)
+                                            font.weight: Font.ExtraBold
+                                        }
+                                    }
+
+                                    DesktopButton {
+                                        objectName: "friendMessageButton"
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: DesktopTokens.px(88)
+                                        height: DesktopTokens.px(34)
+                                        text: qsTr("Message")
+                                        primary: true
+                                        onClicked: ShellStore.openChatWith(modelData.id)
+                                    }
+                                    DesktopButton {
+                                        objectName: "friendRemoveButton"
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: DesktopTokens.px(72)
+                                        height: DesktopTokens.px(34)
+                                        text: qsTr("Remove")
+                                        onClicked: ShellStore.chatRemoveFriend(modelData.id)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            anchors.centerIn: parent
+                            width: parent.width - DesktopTokens.px(48)
+                            visible: friendsList.count === 0
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("No friends yet. Search for an account name above, send a request, and they appear here with what they are playing.")
+                            color: DesktopTokens.textMuted
+                            font.family: DesktopTokens.bodyFont
+                            font.pixelSize: DesktopTokens.px(13)
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
+            }
+
+            Text {
+                width: parent.width
+                text: qsTr("Press Ctrl+F anywhere in OpenNOW to open or hide the chat window. Messages are stored on your own computer.")
+                color: DesktopTokens.textFaint
+                font.family: DesktopTokens.bodyFont
+                font.pixelSize: DesktopTokens.px(11)
+                wrapMode: Text.WordWrap
             }
         }
     }

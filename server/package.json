@@ -1,0 +1,14 @@
+{
+  "name": "opennow-chat-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Serverless relay for OpenNOW friend chat: account search, friend requests, presence and undelivered messages. Transcripts stay on each PC.",
+  "scripts": {
+    "test": "node --test tests/chat.test.mjs",
+    "dev": "vercel dev"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

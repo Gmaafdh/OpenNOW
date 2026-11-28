@@ -1,31 +1,37 @@
-//! OpenNOW chat: local-first friend messaging with a peer transport.
+//! OpenNOW chat: friends, presence and messages through a relay you host.
 //!
-//! Conversations live in the core data directory and travel directly between
-//! OpenNOW instances that can reach each other - two copies on one machine, or
-//! two machines on the same network. Peers announce themselves in a shared
-//! local discovery directory and, best effort, through a UDP beacon; messages
-//! are store-and-forward, so anything written while a friend is away is
-//! flushed the moment they come back.
+//! The relay is the small serverless backend in `server/` at the root of this
+//! repository. It owns accounts, the friend graph, who is online, what they are
+//! playing right now, and messages nobody has collected yet. Transcripts are not
+//! its business: every message is written to this profile's `chat.json` before it
+//! is offered to the relay, and inbound mail is only acknowledged once it is on
+//! disk, so both PCs keep their own history and a lost response is harmless.
+//!
+//! Nothing here blocks the request thread. The public methods validate, write the
+//! local store and wake a worker; the worker owns the network. That keeps a slow
+//! or unreachable relay from stalling session and queue traffic, which shares the
+//! same dispatch path.
 
 use rand::RngCore;
+use reqwest::blocking::Client;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const DISCOVERY_DIR: &str = "opennow-chat-peers";
-const BEACON_PORT: u16 = 48713;
-const PEER_TIMEOUT_MS: u64 = 12_000;
+const POLL_INTERVAL_MS: u64 = 4_000;
+const WAKE_SLICE_MS: u64 = 200;
 const MAX_TEXT_CHARS: usize = 2_000;
-const MAX_LINE_BYTES: u64 = 64 * 1024;
-const CONNECT_TIMEOUT_MS: u64 = 1_200;
-const ACK_TIMEOUT_MS: u64 = 1_500;
-const PENDING_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
+const MAX_NAME_CHARS: usize = 48;
+const HISTORY_CAP: usize = 400;
+const FLUSH_CAP: usize = 12;
+const INTENT_CAP: usize = 8;
+const CONNECT_TIMEOUT_SECS: u64 = 8;
+const REQUEST_TIMEOUT_SECS: u64 = 20;
+const URL_ENV: &str = "OPENNOW_CHAT_URL";
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -39,106 +45,135 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}-{:08x}{:08x}", rng.next_u32(), rng.next_u32())
 }
 
-/// Trims and caps outgoing text so a pasted wall of text cannot flood a peer.
+/// Collapses whitespace and caps the length, so a pasted wall of text cannot be
+/// used to flood a relay or a friend's transcript.
 fn sanitize_text(text: &str) -> String {
-    text.chars()
-        .take(MAX_TEXT_CHARS)
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    let joined = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    joined.chars().take(MAX_TEXT_CHARS).collect()
 }
 
-fn resolve_address(host: &str, port: u16) -> Result<SocketAddr, ()> {
-    format!("{host}:{port}")
-        .to_socket_addrs()
-        .map_err(|_| ())?
-        .next()
-        .ok_or(())
+fn sanitize_name(name: &str) -> String {
+    let joined = name.split_whitespace().collect::<Vec<&str>>().join(" ");
+    joined.chars().take(MAX_NAME_CHARS).collect()
+}
+
+/// Accepts either the origin (`https://x.vercel.app`) or the function itself
+/// (`https://x.vercel.app/api/chat`), because both get pasted in practice.
+fn endpoint(server_url: &str) -> String {
+    let trimmed = server_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/api/chat") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}/api/chat")
+    }
+}
+
+fn usable_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.is_empty() || lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 #[derive(Default)]
 struct Store {
-    self_id: String,
+    account_id: String,
+    token: String,
     self_name: String,
+    registered_name: String,
+    server_url: String,
     friends: Vec<Value>,
     pending: Vec<Value>,
     threads: BTreeMap<String, Vec<Value>>,
-    peers: BTreeMap<String, Peer>,
     last_incoming: Value,
+    activity: Value,
+    search: Value,
+    intents: Vec<Value>,
+    connected: bool,
+    error: String,
+    dirty: bool,
 }
 
 #[derive(Clone, Default)]
-struct Peer {
-    id: String,
-    name: String,
-    host: String,
-    port: u16,
-    seen_ms: u64,
-    lan: bool,
+struct Snapshot {
+    server_url: String,
+    account_id: String,
+    token: String,
+    self_name: String,
+    registered_name: String,
+    activity: Value,
 }
 
 impl Store {
     fn load(path: &Path) -> Store {
         let mut store = Store::default();
-        if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(raw) = serde_json::from_slice::<Value>(&bytes) {
-                store.self_id = raw["selfId"].as_str().unwrap_or("").to_owned();
-                store.self_name = raw["selfName"].as_str().unwrap_or("").to_owned();
-                if let Some(friends) = raw["friends"].as_array() {
-                    store.friends = friends
-                        .iter()
-                        .filter(|friend| !friend["id"].as_str().unwrap_or("").is_empty())
-                        .cloned()
-                        .collect();
+        let Ok(bytes) = std::fs::read(path) else {
+            return store;
+        };
+        let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
+            return store;
+        };
+        store.account_id = raw["accountId"].as_str().unwrap_or("").to_owned();
+        store.token = raw["token"].as_str().unwrap_or("").to_owned();
+        store.self_name = raw["selfName"].as_str().unwrap_or("").to_owned();
+        store.server_url = raw["serverUrl"].as_str().unwrap_or("").to_owned();
+        if let Some(friends) = raw["friends"].as_array() {
+            store.friends = friends
+                .iter()
+                .filter(|row| !row["id"].as_str().unwrap_or("").is_empty())
+                .cloned()
+                .collect();
+        }
+        if let Some(pending) = raw["pending"].as_array() {
+            store.pending = pending
+                .iter()
+                .filter(|row| !row["id"].as_str().unwrap_or("").is_empty())
+                .cloned()
+                .collect();
+        }
+        if let Some(threads) = raw["threads"].as_object() {
+            for (peer, messages) in threads {
+                let kept = messages
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter(|message| message["text"].is_string())
+                            .cloned()
+                            .collect::<Vec<Value>>()
+                    })
+                    .unwrap_or_default();
+                if !kept.is_empty() {
+                    store.threads.insert(peer.clone(), kept);
                 }
-                if let Some(pending) = raw["pending"].as_array() {
-                    let now = now_ms();
-                    store.pending = pending
-                        .iter()
-                        .filter(|entry| !entry["id"].as_str().unwrap_or("").is_empty())
-                        .filter(|entry| {
-                            let stamp = entry["tsMs"].as_u64().unwrap_or(now);
-                            now.saturating_sub(stamp) < PENDING_TTL_MS
-                        })
-                        .cloned()
-                        .collect();
-                }
-                if let Some(threads) = raw["threads"].as_object() {
-                    for (peer, messages) in threads {
-                        let kept = messages
-                            .as_array()
-                            .map(|list| {
-                                list.iter()
-                                    .filter(|message| message["text"].is_string())
-                                    .cloned()
-                                    .collect::<Vec<Value>>()
-                            })
-                            .unwrap_or_default();
-                        if !kept.is_empty() {
-                            store.threads.insert(peer.clone(), kept);
-                        }
-                    }
-                }
-                store.last_incoming = raw["lastIncoming"].clone();
             }
         }
-        if store.self_id.is_empty() {
-            store.self_id = new_id("opennow-user");
-        }
+        store.last_incoming = raw["lastIncoming"].clone();
         store
     }
 
     fn save(&self, path: &Path) {
+        let friends = self
+            .friends
+            .iter()
+            .map(|friend| {
+                // Presence is a live fact about the other install, not history.
+                let mut row = friend.clone();
+                if let Some(object) = row.as_object_mut() {
+                    object.remove("presence");
+                }
+                row
+            })
+            .collect::<Vec<Value>>();
         let threads = self
             .threads
             .iter()
             .map(|(peer, messages)| (peer.clone(), Value::Array(messages.clone())))
             .collect::<Map<String, Value>>();
         let payload = json!({
-            "version": 1,
-            "selfId": self.self_id,
+            "version": 2,
+            "accountId": self.account_id,
+            "token": self.token,
             "selfName": self.self_name,
-            "friends": self.friends.clone(),
+            "serverUrl": self.server_url,
+            "friends": friends,
             "pending": self.pending.clone(),
             "threads": threads,
             "lastIncoming": self.last_incoming.clone(),
@@ -149,6 +184,14 @@ impl Store {
                 let _ = std::fs::rename(&temp, path);
             }
         }
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
     }
 
     fn friend_index(&self, peer_id: &str) -> Option<usize> {
@@ -174,90 +217,62 @@ impl Store {
 pub struct ChatService {
     store: Arc<Mutex<Store>>,
     path: PathBuf,
-    port: u16,
     events: mpsc::Sender<Value>,
     stopped: Arc<AtomicBool>,
+    wake: Arc<AtomicBool>,
 }
 
 impl ChatService {
     pub fn new(data_dir: &Path, events: mpsc::Sender<Value>) -> Result<Self, String> {
         let path = data_dir.join("chat.json");
-        let store = Arc::new(Mutex::new(Store::load(&path)));
-        // Chat must never stop the core from starting: without a listening
-        // socket the tabs still render, peers simply cannot dial this install.
-        let listener = TcpListener::bind("0.0.0.0:0")
-            .or_else(|_| TcpListener::bind("127.0.0.1:0"))
-            .ok();
-        let port = listener
-            .as_ref()
-            .and_then(|socket| socket.local_addr().ok())
-            .map(|address| address.port())
-            .unwrap_or(0);
+        let mut loaded = Store::load(&path);
+        if loaded.server_url.trim().is_empty() {
+            loaded.server_url = std::env::var(URL_ENV).unwrap_or_default();
+        }
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .user_agent("opennow-core")
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        // The worker owns the only HTTP client: nothing on the dispatch thread
+        // may block on the relay.
         let service = Self {
-            store: Arc::clone(&store),
+            store: Arc::new(Mutex::new(loaded)),
             path,
-            port,
             events,
             stopped: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(AtomicBool::new(true)),
         };
-        if let Some(socket) = listener {
-            service.spawn_listener(socket);
-        }
-        service.spawn_beacon();
+        service.spawn_worker(client);
         Ok(service)
     }
 
     pub fn state(&self) -> Value {
         let store = self.store.lock().expect("chat store poisoned");
-        Self::state_value(&store, self.port)
+        Self::state_value(&store)
     }
 
-    fn state_value(store: &Store, port: u16) -> Value {
-        let now = now_ms();
-        let peers = store
-            .peers
-            .values()
-            .map(|peer| {
-                json!({
-                    "id": peer.id,
-                    "name": peer.name,
-                    "host": peer.host,
-                    "port": peer.port,
-                    "online": now.saturating_sub(peer.seen_ms) < PEER_TIMEOUT_MS,
-                    "lan": peer.lan,
-                })
-            })
-            .collect::<Vec<Value>>();
-        let friends = store
-            .friends
-            .iter()
-            .map(|friend| {
-                let id = friend["id"].as_str().unwrap_or("");
-                let online = store
-                    .peers
-                    .get(id)
-                    .map(|peer| now.saturating_sub(peer.seen_ms) < PEER_TIMEOUT_MS)
-                    .unwrap_or(false);
-                let mut value = friend.clone();
-                value["online"] = json!(online);
-                value
-            })
-            .collect::<Vec<Value>>();
+    fn state_value(store: &Store) -> Value {
         let threads = store
             .threads
             .iter()
             .map(|(peer, messages)| (peer.clone(), Value::Array(messages.clone())))
             .collect::<Map<String, Value>>();
         json!({
-            "selfId": store.self_id,
+            "configured": !store.server_url.trim().is_empty(),
+            "serverUrl": store.server_url,
+            "connected": store.connected,
+            "error": store.error,
+            "accountId": store.account_id,
             "selfName": store.self_name,
-            "port": port,
-            "peers": peers,
-            "friends": friends,
+            "friends": store.friends.clone(),
             "pending": store.pending.clone(),
             "threads": threads,
             "unreadTotal": store.unread_total(),
             "lastIncoming": store.last_incoming.clone(),
+            "activity": store.activity.clone(),
+            "search": store.search.clone(),
         })
     }
 
@@ -268,12 +283,41 @@ impl ChatService {
     }
 
     fn persist(&self) {
-        let store = self.store.lock().expect("chat store poisoned");
+        let mut store = self.store.lock().expect("chat store poisoned");
+        store.take_dirty();
         store.save(&self.path);
     }
 
+    fn require_server(&self) -> Result<(), (String, String)> {
+        let configured = {
+            let store = self.store.lock().expect("chat store poisoned");
+            !store.server_url.trim().is_empty()
+        };
+        if configured {
+            Ok(())
+        } else {
+            Err((
+                "chat_no_server".to_owned(),
+                "Add your chat server address first".to_owned(),
+            ))
+        }
+    }
+
+    fn push_intent(&self, intent: Value) {
+        {
+            let mut store = self.store.lock().expect("chat store poisoned");
+            store.intents.push(intent);
+            if store.intents.len() > INTENT_CAP * 4 {
+                let overflow = store.intents.len() - INTENT_CAP;
+                store.intents.drain(0..overflow);
+            }
+        }
+        self.wake.store(true, Ordering::Relaxed);
+        self.emit();
+    }
+
     pub fn set_name(&self, name: &str) {
-        let cleaned = sanitize_text(name);
+        let cleaned = sanitize_name(name);
         if cleaned.is_empty() {
             return;
         }
@@ -283,11 +327,102 @@ impl ChatService {
                 return;
             }
             store.self_name = cleaned;
+            store.mark_dirty();
         }
+        self.wake.store(true, Ordering::Relaxed);
         self.persist();
         self.emit();
     }
 
+    pub fn configure(&self, url: &str, name: &str) -> Result<Value, (String, String)> {
+        let cleaned = url.trim().trim_end_matches('/').to_owned();
+        if !usable_url(&cleaned) {
+            return Err((
+                "chat_bad_url".to_owned(),
+                "Use the https address of your chat server".to_owned(),
+            ));
+        }
+        let cleaned_name = sanitize_name(name);
+        {
+            let mut store = self.store.lock().expect("chat store poisoned");
+            store.server_url = cleaned;
+            store.connected = false;
+            store.error = String::new();
+            if !cleaned_name.is_empty() {
+                store.self_name = cleaned_name;
+            }
+            store.mark_dirty();
+        }
+        self.wake.store(true, Ordering::Relaxed);
+        self.persist();
+        self.emit();
+        Ok(self.state())
+    }
+
+    pub fn search(&self, query: &str) -> Result<Value, (String, String)> {
+        let cleaned = sanitize_name(query);
+        if cleaned.chars().count() < 2 {
+            return Err((
+                "chat_query_short".to_owned(),
+                "Type at least two letters of a name".to_owned(),
+            ));
+        }
+        self.require_server()?;
+        {
+            let mut store = self.store.lock().expect("chat store poisoned");
+            store.search = json!({"query": cleaned, "results": [], "busy": true, "error": ""});
+        }
+        self.push_intent(json!({"action": "search", "query": cleaned}));
+        Ok(self.state())
+    }
+
+    pub fn request(&self, peer_id: &str, name: &str) -> Result<Value, (String, String)> {
+        if peer_id.trim().is_empty() {
+            return Err((
+                "chat_bad_peer".to_owned(),
+                "Pick the account you want to add".to_owned(),
+            ));
+        }
+        self.require_server()?;
+        self.push_intent(json!({"action": "request", "peerId": peer_id, "name": name}));
+        Ok(self.state())
+    }
+
+    pub fn respond(&self, peer_id: &str, accept: bool) -> Result<Value, (String, String)> {
+        let known = {
+            let store = self.store.lock().expect("chat store poisoned");
+            store.pending_index(peer_id).is_some()
+        };
+        if !known {
+            return Err((
+                "chat_no_request".to_owned(),
+                "That friend request is gone".to_owned(),
+            ));
+        }
+        self.require_server()?;
+        self.push_intent(json!({"action": "respond", "peerId": peer_id, "accept": accept}));
+        Ok(self.state())
+    }
+
+    pub fn remove(&self, peer_id: &str) -> Result<Value, (String, String)> {
+        let known = {
+            let store = self.store.lock().expect("chat store poisoned");
+            store.friend_index(peer_id).is_some()
+        };
+        if !known {
+            return Err((
+                "chat_unknown_peer".to_owned(),
+                "That person is not on your friends list".to_owned(),
+            ));
+        }
+        self.require_server()?;
+        self.push_intent(json!({"action": "remove", "peerId": peer_id}));
+        Ok(self.state())
+    }
+
+    /// Writes the message to the local transcript first. Delivery to the relay
+    /// happens on the worker, so an offline friend still sees it later and an
+    /// unreachable relay never loses what you typed.
     pub fn send(&self, peer_id: &str, text: &str) -> Result<Value, (String, String)> {
         let cleaned = sanitize_text(text);
         if cleaned.is_empty() {
@@ -301,8 +436,7 @@ impl ChatService {
             "tsMs": now_ms(),
             "delivered": false,
         });
-        let message_id = message["id"].as_str().unwrap_or("").to_owned();
-        let target = {
+        {
             let mut store = self.store.lock().expect("chat store poisoned");
             if store.friend_index(peer_id).is_none() {
                 return Err((
@@ -310,138 +444,18 @@ impl ChatService {
                     "Add this person as a friend before messaging them".to_owned(),
                 ));
             }
-            store
-                .threads
-                .entry(peer_id.to_owned())
-                .or_default()
-                .push(message.clone());
-            store.peers.get(peer_id).cloned()
-        };
-        let mut delivered = false;
-        if let Some(peer) = target {
-            delivered = self.deliver(&peer, &message);
-        }
-        {
-            let mut store = self.store.lock().expect("chat store poisoned");
-            if delivered {
-                if let Some(list) = store.threads.get_mut(peer_id) {
-                    if let Some(entry) = list
-                        .iter_mut()
-                        .find(|entry| entry["id"].as_str() == Some(message_id.as_str()))
-                    {
-                        entry["delivered"] = json!(true);
-                    }
-                }
+            let list = store.threads.entry(peer_id.to_owned()).or_default();
+            list.push(message.clone());
+            if list.len() > HISTORY_CAP {
+                let overflow = list.len() - HISTORY_CAP;
+                list.drain(0..overflow);
             }
-            store.save(&self.path);
+            store.mark_dirty();
         }
+        self.wake.store(true, Ordering::Relaxed);
+        self.persist();
         self.emit();
         Ok(message)
-    }
-
-    pub fn request(&self, peer_id: &str, endpoint: &str) -> Result<Value, (String, String)> {
-        let peer = if !peer_id.is_empty() {
-            let store = self.store.lock().expect("chat store poisoned");
-            store.peers.get(peer_id).cloned().ok_or_else(|| {
-                (
-                    "chat_unknown_peer".to_owned(),
-                    "That OpenNOW is not discoverable right now".to_owned(),
-                )
-            })?
-        } else {
-            self.resolve_endpoint(endpoint)?
-        };
-        if peer.id.is_empty() || peer.port == 0 {
-            return Err((
-                "chat_bad_peer".to_owned(),
-                "Incomplete peer address".to_owned(),
-            ));
-        }
-        let already = {
-            let store = self.store.lock().expect("chat store poisoned");
-            store.friend_index(&peer.id).is_some() || store.pending_index(&peer.id).is_some()
-        };
-        if already {
-            return Ok(self.state());
-        }
-        let request = json!({
-            "t": "req",
-            "id": self.self_id(),
-            "name": self.self_name(),
-            "port": self.port,
-        });
-        let reply = self.talk(&peer, &request)?;
-        match reply["t"].as_str().unwrap_or("") {
-            "accept" => self.apply_accept(&peer),
-            "decline" => {
-                return Err((
-                    "chat_declined".to_owned(),
-                    "That OpenNOW declined the friend request".to_owned(),
-                ));
-            }
-            _ => {
-                let mut store = self.store.lock().expect("chat store poisoned");
-                if store.pending_index(&peer.id).is_none() {
-                    store.pending.push(json!({
-                        "id": peer.id, "name": peer.name, "dir": "outgoing", "tsMs": now_ms(),
-                    }));
-                }
-                store.peers.insert(peer.id.clone(), peer.clone());
-            }
-        }
-        self.persist();
-        self.emit();
-        Ok(self.state())
-    }
-
-    pub fn respond(&self, peer_id: &str, accept: bool) -> Result<Value, (String, String)> {
-        let peer = {
-            let store = self.store.lock().expect("chat store poisoned");
-            let Some(index) = store.pending_index(peer_id) else {
-                return Err((
-                    "chat_no_request".to_owned(),
-                    "No such friend request".to_owned(),
-                ));
-            };
-            let entry = &store.pending[index];
-            store.peers.get(peer_id).cloned().unwrap_or(Peer {
-                id: entry["id"].as_str().unwrap_or("").to_owned(),
-                name: entry["name"].as_str().unwrap_or("").to_owned(),
-                host: "127.0.0.1".to_owned(),
-                port: 0,
-                seen_ms: 0,
-                lan: false,
-            })
-        };
-        {
-            let mut store = self.store.lock().expect("chat store poisoned");
-            if let Some(index) = store.pending_index(peer_id) {
-                store.pending.remove(index);
-            }
-        }
-        if accept {
-            self.apply_accept(&peer);
-            if peer.port != 0 {
-                let accept = json!({
-                    "t": "accept",
-                    "id": self.self_id(),
-                    "name": self.self_name(),
-                    "port": self.port,
-                });
-                let _ = self.talk(&peer, &accept);
-            }
-        } else if peer.port != 0 {
-            let decline = json!({
-                "t": "decline",
-                "id": self.self_id(),
-                "name": self.self_name(),
-                "port": self.port,
-            });
-            let _ = self.talk(&peer, &decline);
-        }
-        self.persist();
-        self.emit();
-        Ok(self.state())
     }
 
     pub fn mark_read(&self, peer_id: &str) -> Result<Value, (String, String)> {
@@ -449,6 +463,7 @@ impl ChatService {
             let mut store = self.store.lock().expect("chat store poisoned");
             if let Some(index) = store.friend_index(peer_id) {
                 store.friends[index]["unread"] = json!(0);
+                store.mark_dirty();
             }
         }
         self.persist();
@@ -456,179 +471,63 @@ impl ChatService {
         Ok(self.state())
     }
 
-    fn self_id(&self) -> String {
-        self.store
-            .lock()
-            .expect("chat store poisoned")
-            .self_id
-            .clone()
-    }
-
-    fn self_name(&self) -> String {
-        self.store
-            .lock()
-            .expect("chat store poisoned")
-            .self_name
-            .clone()
-    }
-
-    fn apply_accept(&self, peer: &Peer) {
-        let mut store = self.store.lock().expect("chat store poisoned");
-        if store.friend_index(&peer.id).is_none() {
-            store.friends.push(json!({
-                "id": peer.id,
-                "name": peer.name,
-                "addedMs": now_ms(),
-                "unread": 0,
-            }));
-        }
-        if let Some(index) = store.pending_index(&peer.id) {
-            store.pending.remove(index);
-        }
-        store.peers.insert(peer.id.clone(), peer.clone());
-    }
-
-    fn resolve_endpoint(&self, endpoint: &str) -> Result<Peer, (String, String)> {
-        let trimmed = endpoint.trim();
-        let (host, port_text) = trimmed.rsplit_once(':').ok_or_else(|| {
-            (
-                "chat_bad_endpoint".to_owned(),
-                "Use host:port of the other OpenNOW".to_owned(),
-            )
-        })?;
-        let port: u16 = port_text.parse().map_err(|_| {
-            (
-                "chat_bad_endpoint".to_owned(),
-                "Port must be a number".to_owned(),
-            )
-        })?;
-        if host.is_empty() || port == 0 {
-            return Err((
-                "chat_bad_endpoint".to_owned(),
-                "Incomplete host:port".to_owned(),
-            ));
-        }
-        let probe = Peer {
-            id: String::new(),
-            name: String::new(),
-            host: host.to_owned(),
-            port,
-            seen_ms: now_ms(),
-            lan: true,
+    /// What this install is doing right now, published to friends on the next
+    /// poll. Queue positions jitter, so only a change of kind or title is worth
+    /// waking the worker for.
+    pub fn presence(&self, params: &Value) -> Value {
+        let kind = params["kind"].as_str().unwrap_or("idle");
+        let title = params["title"].as_str().unwrap_or("");
+        let queue_position = params["queuePosition"].as_u64().unwrap_or(0);
+        let cleaned = match kind {
+            "streaming" | "queued" | "starting" => kind.to_owned(),
+            _ => "idle".to_owned(),
         };
-        let reply = self.talk(&probe, &json!({"t":"who"}))?;
-        if reply["t"].as_str() != Some("who") || reply["id"].as_str().unwrap_or("").is_empty() {
-            return Err((
-                "chat_bad_endpoint".to_owned(),
-                "No OpenNOW chat answered there".to_owned(),
-            ));
-        }
-        Ok(Peer {
-            id: reply["id"].as_str().unwrap_or("").to_owned(),
-            name: reply["name"]
-                .as_str()
-                .unwrap_or("OpenNOW friend")
-                .to_owned(),
-            host: host.to_owned(),
-            port,
-            seen_ms: now_ms(),
-            lan: true,
-        })
-    }
-
-    fn deliver(&self, peer: &Peer, message: &Value) -> bool {
-        if peer.port == 0 {
-            return false;
-        }
-        let envelope = json!({
-            "t": "msg",
-            "id": message["id"],
-            "from": self.self_id(),
-            "name": self.self_name(),
-            "port": self.port,
-            "text": message["text"],
-            "tsMs": message["tsMs"],
+        let activity = json!({
+            "kind": cleaned,
+            "title": sanitize_name(title),
+            "queuePosition": queue_position,
+            "tsMs": now_ms(),
         });
-        match self.talk(peer, &envelope) {
-            Ok(reply) => reply["t"].as_str() == Some("ack") && reply["id"] == message["id"],
-            Err(_) => false,
+        let moved = {
+            let mut store = self.store.lock().expect("chat store poisoned");
+            let moved = store.activity["kind"] != activity["kind"]
+                || store.activity["title"] != activity["title"];
+            store.activity = activity;
+            moved
+        };
+        if moved {
+            self.wake.store(true, Ordering::Relaxed);
         }
+        self.state()
     }
 
-    fn talk(&self, peer: &Peer, payload: &Value) -> Result<Value, (String, String)> {
-        talk_to(peer, payload)
-    }
-
-    fn spawn_listener(&self, listener: TcpListener) {
+    fn spawn_worker(&self, client: Client) {
         let store = Arc::clone(&self.store);
         let path = self.path.clone();
         let events = self.events.clone();
         let stopped = Arc::clone(&self.stopped);
-        let port = self.port;
+        let wake = Arc::clone(&self.wake);
         let _ = thread::Builder::new()
-            .name("opennow-chat-listener".to_owned())
+            .name("opennow-chat-relay".to_owned())
             .spawn(move || {
-                for incoming in listener.incoming() {
+                let mut signature = String::new();
+                while !stopped.load(Ordering::Relaxed) {
+                    let mut waited = 0_u64;
+                    while waited < POLL_INTERVAL_MS && !stopped.load(Ordering::Relaxed) {
+                        if wake.swap(false, Ordering::Relaxed) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(WAKE_SLICE_MS));
+                        waited += WAKE_SLICE_MS;
+                    }
                     if stopped.load(Ordering::Relaxed) {
                         break;
                     }
-                    let Ok(mut stream) = incoming else { continue };
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(2_000)));
-                    let mut line = String::new();
-                    let mut reader = BufReader::new(&mut stream);
-                    if reader.read_line(&mut line).is_err()
-                        || line.is_empty()
-                        || line.len() as u64 > MAX_LINE_BYTES
-                    {
-                        continue;
+                    let next = tick(&client, &store, &path);
+                    if next != signature {
+                        signature = next;
+                        emit_state(&store, &events);
                     }
-                    let Ok(payload) = serde_json::from_str::<Value>(line.trim()) else {
-                        continue;
-                    };
-                    let remote = stream
-                        .peer_addr()
-                        .map(|address| address.ip().to_string())
-                        .unwrap_or_else(|_| "127.0.0.1".to_owned());
-                    let reply = handle_incoming(&store, &path, &events, port, &payload, &remote);
-                    if let Ok(mut encoded) = serde_json::to_string(&reply) {
-                        encoded.push('\n');
-                        let _ = stream.write_all(encoded.as_bytes());
-                    }
-                }
-            });
-    }
-
-    fn spawn_beacon(&self) {
-        let store = Arc::clone(&self.store);
-        let path = self.path.clone();
-        let events = self.events.clone();
-        let stopped = Arc::clone(&self.stopped);
-        let port = self.port;
-        let _ = thread::Builder::new()
-            .name("opennow-chat-beacon".to_owned())
-            .spawn(move || {
-                let directory = std::env::temp_dir().join(DISCOVERY_DIR);
-                let _ = std::fs::create_dir_all(&directory);
-                let udp = UdpSocket::bind(format!("0.0.0.0:{BEACON_PORT}"))
-                    .or_else(|_| UdpSocket::bind("0.0.0.0:0"))
-                    .ok();
-                if let Some(socket) = &udp {
-                    let _ = socket.set_broadcast(true);
-                    let _ = socket.set_read_timeout(Some(Duration::from_millis(150)));
-                }
-                let mut signature = String::new();
-                while !stopped.load(Ordering::Relaxed) {
-                    let changed = beacon_tick(&store, &path, &directory, udp.as_ref(), port);
-                    if changed != signature {
-                        signature = changed;
-                        let state = {
-                            let store = store.lock().expect("chat store poisoned");
-                            Self::state_value(&store, port)
-                        };
-                        let _ = events
-                            .send(json!({"type":"event", "name":"chat.changed", "payload": state}));
-                    }
-                    thread::sleep(Duration::from_millis(1_500));
                 }
             });
     }
@@ -640,374 +539,389 @@ impl Drop for ChatService {
     }
 }
 
-fn handle_incoming(
-    store: &Arc<Mutex<Store>>,
-    path: &Path,
-    events: &mpsc::Sender<Value>,
-    port: u16,
-    payload: &Value,
-    remote: &str,
-) -> Value {
-    let kind = payload["t"].as_str().unwrap_or("");
-    let peer_id = if kind == "msg" {
-        payload["from"].as_str().unwrap_or("")
-    } else {
-        payload["id"].as_str().unwrap_or("")
+fn emit_state(store: &Arc<Mutex<Store>>, events: &mpsc::Sender<Value>) {
+    let payload = {
+        let guard = store.lock().expect("chat store poisoned");
+        ChatService::state_value(&guard)
     };
-    let peer_name = payload["name"].as_str().unwrap_or("OpenNOW friend");
-    if peer_id.is_empty() && kind != "who" {
-        return json!({"t":"error"});
-    }
-    if kind != "who" {
-        if let Some(remote_port) = payload["port"].as_u64() {
-            if remote_port > 0 && remote_port < 65_536 {
-                merge_peer(
-                    store,
-                    &json!({"id": peer_id, "name": peer_name, "port": remote_port}),
-                    remote,
-                    now_ms(),
-                    true,
-                );
-            }
-        }
-    }
-    match kind {
-        "who" => {
-            let store = store.lock().expect("chat store poisoned");
-            json!({
-                "t": "who",
-                "id": store.self_id,
-                "name": store.self_name,
-                "port": port,
-            })
-        }
-        "req" => {
-            let reply = {
-                let mut store = store.lock().expect("chat store poisoned");
-                if store.friend_index(peer_id).is_some() {
-                    json!({
-                        "t": "accept",
-                        "id": store.self_id.clone(),
-                        "name": store.self_name.clone(),
-                    })
-                } else {
-                    if store.pending_index(peer_id).is_none() {
-                        store.pending.push(json!({
-                            "id": peer_id, "name": peer_name, "dir": "incoming", "tsMs": now_ms(),
-                        }));
-                    }
-                    store.save(path);
-                    json!({"t":"queued"})
-                }
-            };
-            emit_state(store, events, port);
-            reply
-        }
-        "accept" => {
-            {
-                let mut store = store.lock().expect("chat store poisoned");
-                if store.friend_index(peer_id).is_none() {
-                    store.friends.push(json!({
-                        "id": peer_id, "name": peer_name, "addedMs": now_ms(), "unread": 0,
-                    }));
-                }
-                if let Some(index) = store.pending_index(peer_id) {
-                    store.pending.remove(index);
-                }
-                store.save(path);
-            }
-            emit_state(store, events, port);
-            json!({"t":"ok"})
-        }
-        "decline" => {
-            {
-                let mut store = store.lock().expect("chat store poisoned");
-                if let Some(index) = store.pending_index(peer_id) {
-                    store.pending.remove(index);
-                }
-                store.save(path);
-            }
-            emit_state(store, events, port);
-            json!({"t":"ok"})
-        }
-        "msg" => {
-            let text = sanitize_text(payload["text"].as_str().unwrap_or(""));
-            let message_id = payload["id"].as_str().unwrap_or("");
-            if text.is_empty() || message_id.is_empty() {
-                return json!({"t":"error"});
-            }
-            let accepted = {
-                let mut store = store.lock().expect("chat store poisoned");
-                let Some(index) = store.friend_index(peer_id) else {
-                    return json!({
-                        "t": "decline",
-                        "id": store.self_id.clone(),
-                        "name": store.self_name.clone(),
-                    });
-                };
-                let known = store
-                    .threads
-                    .get(peer_id)
-                    .map(|list| {
-                        list.iter()
-                            .any(|message| message["id"].as_str() == Some(message_id))
-                    })
-                    .unwrap_or(false);
-                if known {
-                    true
-                } else {
-                    store
-                        .threads
-                        .entry(peer_id.to_owned())
-                        .or_default()
-                        .push(json!({
-                            "id": message_id,
-                            "peerId": peer_id,
-                            "mine": false,
-                            "text": text.clone(),
-                            "tsMs": payload["tsMs"].as_u64().unwrap_or_else(now_ms),
-                            "delivered": true,
-                        }));
-                    let unread = store.friends[index]["unread"].as_u64().unwrap_or(0) + 1;
-                    store.friends[index]["unread"] = json!(unread);
-                    store.last_incoming = json!({
-                        "peerId": peer_id,
-                        "peerName": peer_name,
-                        "text": text,
-                        "tsMs": now_ms(),
-                    });
-                    store.save(path);
-                    true
-                }
-            };
-            if accepted {
-                emit_state(store, events, port);
-            }
-            json!({"t":"ack", "id": message_id})
-        }
-        _ => json!({"t":"error"}),
-    }
+    let _ = events.send(json!({"type":"event", "name":"chat.changed", "payload": payload}));
 }
 
-fn emit_state(store: &Arc<Mutex<Store>>, events: &mpsc::Sender<Value>, port: u16) {
-    let store = store.lock().expect("chat store poisoned");
-    let _ = events.send(json!({
-        "type": "event",
-        "name": "chat.changed",
-        "payload": ChatService::state_value(&store, port),
-    }));
+fn offline(message: String) -> (String, String) {
+    ("chat_offline".to_owned(), message)
 }
 
-/// One discovery + flush pass. Returns a signature of what the shell sees so
-/// the beacon thread only emits events when presence or delivery moved.
-fn beacon_tick(
-    store: &Arc<Mutex<Store>>,
-    path: &Path,
-    directory: &Path,
-    udp: Option<&UdpSocket>,
-    port: u16,
-) -> String {
-    let now = now_ms();
-    let (self_id, self_name) = {
-        let store = store.lock().expect("chat store poisoned");
-        (store.self_id.clone(), store.self_name.clone())
-    };
-    if let Ok(entries) = std::fs::read_dir(directory) {
-        for entry in entries.flatten() {
-            let file = entry.path();
-            if file.extension().and_then(|value| value.to_str()) != Some("json") {
-                continue;
-            }
-            let is_self = file
-                .file_stem()
-                .and_then(|value| value.to_str())
-                .map(|stem| stem == self_id)
-                .unwrap_or(false);
-            if is_self {
-                continue;
-            }
-            let fresh = std::fs::metadata(&file)
-                .and_then(|metadata| metadata.modified())
-                .map(|modified| {
-                    modified
-                        .elapsed()
-                        .map(|elapsed| elapsed.as_millis() < 10_000u128)
-                        .unwrap_or(false)
-                })
-                .unwrap_or(false);
-            if !fresh {
-                let _ = std::fs::remove_file(&file);
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(&file) {
-                if let Ok(raw) = serde_json::from_slice::<Value>(&bytes) {
-                    merge_peer(store, &raw, "127.0.0.1", now, false);
-                }
-            }
-        }
+fn call(client: &Client, url: &str, payload: &Value) -> Result<Value, (String, String)> {
+    let sent = client.post(url).json(payload).send();
+    let response = sent.map_err(|error| offline(format!("Chat server unreachable: {error}")))?;
+    let status = response.status();
+    let text = response.text().map_err(|error| offline(error.to_string()))?;
+    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if !status.is_success() || value["ok"] != json!(true) {
+        let code = value["error"]["code"].as_str().unwrap_or("chat_relay");
+        let message = value["error"]["message"]
+            .as_str()
+            .unwrap_or("The chat server refused the call");
+        return Err((code.to_owned(), message.to_owned()));
     }
-    let mut beacon = json!({"id": self_id, "name": self_name, "port": port, "ts": now});
-    beacon["t"] = json!("beacon");
-    let own_file = directory.join(format!("{self_id}.json"));
-    if let Ok(bytes) = serde_json::to_vec(&beacon) {
-        let _ = std::fs::write(&own_file, &bytes);
-        if let Some(socket) = udp {
-            for target in ["255.255.255.255", "127.0.0.1"] {
-                if let Ok(address) = format!("{target}:{BEACON_PORT}").parse::<SocketAddr>() {
-                    let _ = socket.send_to(&bytes, address);
-                }
-            }
-            let mut buffer = [0_u8; 2_048];
-            while let Ok((size, from)) = socket.recv_from(&mut buffer) {
-                if let Ok(raw) = serde_json::from_slice::<Value>(&buffer[..size]) {
-                    if raw["t"].as_str() == Some("beacon") {
-                        merge_peer(store, &raw, &from.ip().to_string(), now, true);
-                    }
-                }
-            }
-        }
-    }
-    let jobs = {
-        let mut store = store.lock().expect("chat store poisoned");
-        store
-            .peers
-            .retain(|_, peer| now.saturating_sub(peer.seen_ms) < PEER_TIMEOUT_MS);
-        store
-            .peers
-            .values()
-            .filter(|peer| now.saturating_sub(peer.seen_ms) < PEER_TIMEOUT_MS)
-            .filter_map(|peer| {
-                let pending = store
-                    .threads
-                    .get(&peer.id)
-                    .map(|list| {
-                        list.iter()
-                            .filter(|message| {
-                                let mine = message["mine"] == json!(true);
-                                let undelivered = message["delivered"] != json!(true);
-                                let stamp = message["tsMs"].as_u64().unwrap_or(now);
-                                mine && undelivered && now.saturating_sub(stamp) < PENDING_TTL_MS
-                            })
-                            .cloned()
-                            .collect::<Vec<Value>>()
-                    })
-                    .unwrap_or_default();
-                if pending.is_empty() {
-                    None
-                } else {
-                    Some((peer.clone(), pending))
-                }
-            })
-            .collect::<Vec<(Peer, Vec<Value>)>>()
-    };
-    let mut flushed = 0_u32;
-    for (peer, pending) in jobs {
-        for message in pending {
-            let envelope = json!({
-                "t": "msg",
-                "id": message["id"],
-                "from": self_id,
-                "name": self_name,
-                "port": port,
-                "text": message["text"],
-                "tsMs": message["tsMs"],
-            });
-            let delivered = talk_to(&peer, &envelope)
-                .map(|reply| reply["t"].as_str() == Some("ack") && reply["id"] == message["id"])
-                .unwrap_or(false);
-            if delivered {
-                flushed += 1;
-                let mut store = store.lock().expect("chat store poisoned");
-                if let Some(list) = store.threads.get_mut(&peer.id) {
-                    if let Some(entry) = list.iter_mut().find(|entry| entry["id"] == message["id"])
-                    {
-                        entry["delivered"] = json!(true);
-                    }
-                }
-                store.save(path);
-            }
-        }
-    }
-    let store = store.lock().expect("chat store poisoned");
-    let mut parts = store
-        .peers
-        .values()
-        .map(|peer| {
-            let online = now.saturating_sub(peer.seen_ms) < PEER_TIMEOUT_MS;
-            format!("{}:{}:{}", peer.id, peer.port, online as u8)
-        })
-        .collect::<Vec<String>>();
-    parts.sort();
-    parts.push(format!("flushed={flushed}"));
-    parts.join(",")
+    Ok(value)
 }
 
-fn merge_peer(store: &Arc<Mutex<Store>>, raw: &Value, host: &str, now: u64, lan: bool) {
-    let id = raw["id"].as_str().unwrap_or("");
-    let port = raw["port"].as_u64().unwrap_or(0) as u16;
-    if id.is_empty() || port == 0 {
-        return;
+fn register(
+    client: &Client,
+    url: &str,
+    snapshot: &Snapshot,
+) -> Result<(String, String, String), (String, String)> {
+    let mut payload = json!({"action": "register", "name": snapshot.self_name});
+    if !snapshot.account_id.is_empty() {
+        payload["accountId"] = json!(snapshot.account_id);
+        payload["token"] = json!(snapshot.token);
     }
-    let mut store = store.lock().expect("chat store poisoned");
-    if store.self_id == id {
-        return;
-    }
-    let entry = store.peers.entry(id.to_owned()).or_default();
-    entry.id = id.to_owned();
-    entry.name = raw["name"].as_str().unwrap_or("OpenNOW").to_owned();
-    if lan || entry.host.is_empty() {
-        entry.host = host.to_owned();
-        entry.lan = lan;
-    }
-    entry.port = port;
-    entry.seen_ms = now;
-}
-
-fn talk_to(peer: &Peer, payload: &Value) -> Result<Value, (String, String)> {
-    let address = resolve_address(&peer.host, peer.port)
-        .map_err(|_| ("chat_bad_host".to_owned(), "Unreachable host".to_owned()))?;
-    let mut stream =
-        TcpStream::connect_timeout(&address, Duration::from_millis(CONNECT_TIMEOUT_MS)).map_err(
-            |_| {
-                (
-                    "chat_offline".to_owned(),
-                    "That OpenNOW is not reachable right now".to_owned(),
-                )
-            },
-        )?;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(ACK_TIMEOUT_MS)))
-        .map_err(|error| (error.to_string(), error.to_string()))?;
-    let mut line =
-        serde_json::to_string(payload).map_err(|error| (error.to_string(), error.to_string()))?;
-    line.push('\n');
-    stream.write_all(line.as_bytes()).map_err(|_| {
-        (
-            "chat_offline".to_owned(),
-            "The connection closed while sending".to_owned(),
-        )
-    })?;
-    let mut reply = String::new();
-    BufReader::new(&mut stream)
-        .read_line(&mut reply)
-        .map_err(|_| {
-            (
-                "chat_offline".to_owned(),
-                "No reply from the other OpenNOW".to_owned(),
-            )
-        })?;
-    if reply.len() as u64 > MAX_LINE_BYTES {
+    let reply = call(client, url, &payload)?;
+    let account_id = reply["accountId"].as_str().unwrap_or("").to_owned();
+    if account_id.is_empty() {
         return Err((
-            "chat_overflow".to_owned(),
-            "Reply exceeded the size limit".to_owned(),
+            "chat_bad_reply".to_owned(),
+            "The chat server sent no account".to_owned(),
         ));
     }
-    serde_json::from_str::<Value>(reply.trim()).map_err(|_| {
-        (
-            "chat_bad_reply".to_owned(),
-            "The other OpenNOW answered garbage".to_owned(),
-        )
-    })
+    let token = reply["token"].as_str().unwrap_or("").to_owned();
+    let name = reply["name"].as_str().unwrap_or("").to_owned();
+    Ok((account_id, token, name))
+}
+
+/// Intents are the actions the shell asked for. They run here rather than on the
+/// dispatch thread, so a slow relay can never hold up session or queue traffic.
+fn drain_intents(client: &Client, url: &str, snapshot: &Snapshot, store: &Arc<Mutex<Store>>) {
+    let intents = {
+        let mut guard = store.lock().expect("chat store poisoned");
+        guard.intents.drain(..).collect::<Vec<Value>>()
+    };
+    for intent in intents.iter().take(INTENT_CAP) {
+        let action = intent["action"].as_str().unwrap_or("");
+        let mut payload = intent.clone();
+        payload["action"] = json!(action);
+        payload["accountId"] = json!(snapshot.account_id);
+        payload["token"] = json!(snapshot.token);
+        let outcome = call(client, url, &payload);
+        apply_intent(store, action, &outcome);
+    }
+}
+
+fn apply_intent(
+    store: &Arc<Mutex<Store>>,
+    action: &str,
+    outcome: &Result<Value, (String, String)>,
+) {
+    let mut guard = store.lock().expect("chat store poisoned");
+    match (action, outcome) {
+        ("search", Ok(reply)) => {
+            let query = guard.search["query"].clone();
+            let results = reply["results"].clone();
+            guard.search = json!({"query": query, "results": results, "busy": false, "error": ""});
+        }
+        ("search", Err((_, message))) => {
+            guard.search["busy"] = json!(false);
+            guard.search["results"] = json!([]);
+            guard.search["error"] = json!(message);
+        }
+        (_, Err((_, message))) => {
+            guard.connected = false;
+            guard.error = message.clone();
+        }
+        _ => {}
+    }
+    guard.mark_dirty();
+}
+
+/// Offers every message that is on disk but not yet accepted by the relay. A
+/// failure stops the pass instead of hammering a server that is already unhappy.
+fn flush_messages(client: &Client, url: &str, snapshot: &Snapshot, store: &Arc<Mutex<Store>>) {
+    let jobs = {
+        let guard = store.lock().expect("chat store poisoned");
+        let mut jobs = Vec::new();
+        for (peer_id, messages) in &guard.threads {
+            let is_friend = guard
+                .friends
+                .iter()
+                .any(|friend| friend["id"].as_str() == Some(peer_id.as_str()));
+            if !is_friend {
+                continue;
+            }
+            for message in messages {
+                if message["mine"] != json!(true) || message["delivered"] == json!(true) {
+                    continue;
+                }
+                jobs.push((peer_id.clone(), message.clone()));
+                if jobs.len() >= FLUSH_CAP {
+                    break;
+                }
+            }
+            if jobs.len() >= FLUSH_CAP {
+                break;
+            }
+        }
+        jobs
+    };
+    let mut delivered = Vec::new();
+    for (peer_id, message) in &jobs {
+        let payload = json!({
+            "action": "post",
+            "accountId": snapshot.account_id,
+            "token": snapshot.token,
+            "to": peer_id,
+            "text": message["text"],
+            "messageId": message["id"],
+            "tsMs": message["tsMs"],
+        });
+        if call(client, url, &payload).is_err() {
+            break;
+        }
+        delivered.push((peer_id.clone(), message["id"].clone()));
+    }
+    if delivered.is_empty() {
+        return;
+    }
+    let mut guard = store.lock().expect("chat store poisoned");
+    for (peer_id, id) in &delivered {
+        let Some(list) = guard.threads.get_mut(peer_id) else {
+            continue;
+        };
+        let found = list
+            .iter_mut()
+            .position(|entry| entry["id"].as_str() == id.as_str());
+        if let Some(index) = found {
+            list[index]["delivered"] = json!(true);
+        }
+    }
+    guard.mark_dirty();
+}
+
+fn poll_relay(client: &Client, url: &str, snapshot: &Snapshot) -> Result<Value, (String, String)> {
+    let presence = json!({
+        "kind": snapshot.activity["kind"].as_str().unwrap_or("idle"),
+        "title": snapshot.activity["title"].as_str().unwrap_or(""),
+        "queuePosition": snapshot.activity["queuePosition"].as_u64().unwrap_or(0),
+    });
+    let payload = json!({
+        "action": "poll",
+        "accountId": snapshot.account_id,
+        "token": snapshot.token,
+        "presence": presence,
+    });
+    call(client, url, &payload)
+}
+
+fn apply_poll(store: &Arc<Mutex<Store>>, reply: &Value) -> Vec<String> {
+    let remote_friends = reply["friends"].as_array().cloned().unwrap_or_default();
+    let remote_pending = reply["pending"].as_array().cloned().unwrap_or_default();
+    let inbox = reply["inbox"].as_array().cloned().unwrap_or_default();
+    let mut guard = store.lock().expect("chat store poisoned");
+    let friends = merge_friends(&guard.friends, &remote_friends);
+    guard.friends = friends;
+    guard.pending = remote_pending;
+    let acknowledged = accept_inbox(&mut guard, &inbox);
+    guard.connected = true;
+    guard.error = String::new();
+    guard.mark_dirty();
+    acknowledged
+}
+
+fn ack_relay(client: &Client, url: &str, snapshot: &Snapshot, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let payload = json!({
+        "action": "ack",
+        "accountId": snapshot.account_id,
+        "token": snapshot.token,
+        "ids": ids,
+    });
+    let _ = call(client, url, &payload);
+}
+
+/// The relay owns the friend graph; unread counts and join times are ours.
+fn merge_friends(local: &[Value], remote: &[Value]) -> Vec<Value> {
+    remote
+        .iter()
+        .map(|row| {
+            let id = row["id"].as_str().unwrap_or("");
+            let mut merged = row.clone();
+            if let Some(previous) = local.iter().find(|entry| entry["id"].as_str() == Some(id)) {
+                let unread = previous["unread"].clone();
+                let added = previous["addedMs"].clone();
+                merged["unread"] = unread;
+                if merged["addedMs"].is_null() {
+                    merged["addedMs"] = added;
+                }
+            }
+            if merged["unread"].is_null() {
+                merged["unread"] = json!(0);
+            }
+            merged
+        })
+        .collect()
+}
+
+/// Writes collected mail to the transcript and returns what the relay may drop.
+/// A message that is already on disk is acknowledged again without being added,
+/// which is what makes a lost acknowledgement harmless.
+fn accept_inbox(store: &mut Store, inbox: &[Value]) -> Vec<String> {
+    let mut acknowledged = Vec::new();
+    for message in inbox {
+        let id = message["id"].as_str().unwrap_or("").to_owned();
+        let peer_id = message["from"].as_str().unwrap_or("").to_owned();
+        if id.is_empty() || peer_id.is_empty() {
+            continue;
+        }
+        let text = sanitize_text(message["text"].as_str().unwrap_or(""));
+        let stamp = message["tsMs"].as_u64().unwrap_or_else(now_ms);
+        let name = message["fromName"].as_str().unwrap_or("A friend").to_owned();
+        let duplicate = {
+            let list = store.threads.entry(peer_id.clone()).or_default();
+            let seen = list
+                .iter()
+                .any(|entry| entry["id"].as_str() == Some(id.as_str()));
+            if !seen {
+                list.push(json!({
+                    "id": id,
+                    "peerId": peer_id,
+                    "mine": false,
+                    "text": text,
+                    "tsMs": stamp,
+                    "delivered": true,
+                }));
+                if list.len() > HISTORY_CAP {
+                    let overflow = list.len() - HISTORY_CAP;
+                    list.drain(0..overflow);
+                }
+            }
+            seen
+        };
+        acknowledged.push(id.clone());
+        if duplicate {
+            continue;
+        }
+        if let Some(index) = store.friend_index(&peer_id) {
+            let unread = store.friends[index]["unread"].as_u64().unwrap_or(0) + 1;
+            store.friends[index]["unread"] = json!(unread);
+        }
+        store.last_incoming = json!({
+            "peerId": peer_id,
+            "peerName": name,
+            "text": text,
+            "tsMs": stamp,
+        });
+    }
+    acknowledged
+}
+
+fn settle(store: &Arc<Mutex<Store>>, path: &Path) -> String {
+    let mut guard = store.lock().expect("chat store poisoned");
+    if guard.take_dirty() {
+        guard.save(path);
+    }
+    visible_signature(&guard)
+}
+
+fn fail(store: &Arc<Mutex<Store>>, path: &Path, message: &str) -> String {
+    {
+        let mut guard = store.lock().expect("chat store poisoned");
+        if !guard.connected && guard.error == message {
+            return visible_signature(&guard);
+        }
+        guard.connected = false;
+        guard.error = message.to_owned();
+        guard.mark_dirty();
+    }
+    settle(store, path)
+}
+
+/// Everything the shell renders, as one string. The worker compares it between
+/// passes so a friend starting a game is an event, and an unchanged poll is not.
+fn visible_signature(store: &Store) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("url={}", store.server_url));
+    parts.push(format!("connected={}", store.connected));
+    parts.push(format!("error={}", store.error));
+    parts.push(format!("account={}", store.account_id));
+    parts.push(format!("name={}", store.self_name));
+    parts.push(format!("activity={}", store.activity));
+    parts.push(format!("search={}", store.search));
+    parts.push(format!("incoming={}", store.last_incoming));
+    parts.push(format!("unread={}", store.unread_total()));
+    for friend in &store.friends {
+        parts.push(format!("friend={friend}"));
+    }
+    for entry in &store.pending {
+        parts.push(format!("pending={entry}"));
+    }
+    for (peer, messages) in &store.threads {
+        let delivered = messages
+            .iter()
+            .filter(|message| message["delivered"] == json!(true))
+            .count();
+        parts.push(format!("thread={peer}:{}:{delivered}", messages.len()));
+    }
+    parts.join("|")
+}
+
+fn tick(client: &Client, store: &Arc<Mutex<Store>>, path: &Path) -> String {
+    let mut snapshot = {
+        let guard = store.lock().expect("chat store poisoned");
+        Snapshot {
+            server_url: guard.server_url.clone(),
+            account_id: guard.account_id.clone(),
+            token: guard.token.clone(),
+            self_name: guard.self_name.clone(),
+            registered_name: guard.registered_name.clone(),
+            activity: guard.activity.clone(),
+        }
+    };
+    if snapshot.server_url.trim().is_empty() {
+        let mut guard = store.lock().expect("chat store poisoned");
+        let changed = guard.connected || !guard.error.is_empty();
+        guard.connected = false;
+        guard.error = String::new();
+        if changed {
+            guard.mark_dirty();
+        }
+        drop(guard);
+        return settle(store, path);
+    }
+    let url = endpoint(&snapshot.server_url);
+    let unnamed = snapshot.registered_name != snapshot.self_name;
+    if snapshot.account_id.is_empty() || snapshot.token.is_empty() || unnamed {
+        match register(client, &url, &snapshot) {
+            Ok((account_id, token, name)) => {
+                let mut guard = store.lock().expect("chat store poisoned");
+                guard.account_id = account_id.clone();
+                guard.token = token.clone();
+                guard.registered_name = name.clone();
+                guard.error = String::new();
+                guard.mark_dirty();
+                drop(guard);
+                snapshot.account_id = account_id;
+                snapshot.token = token;
+                snapshot.registered_name = name;
+            }
+            Err((_, message)) => return fail(store, path, &message),
+        }
+    }
+    drain_intents(client, &url, &snapshot, store);
+    flush_messages(client, &url, &snapshot, store);
+    match poll_relay(client, &url, &snapshot) {
+        Ok(reply) => {
+            let acknowledged = apply_poll(store, &reply);
+            // The mail is written to this profile before the relay is told it may
+            // forget it, so a crash between the two costs a duplicate, not a
+            // message. Acking first would have made the relay the only copy.
+            let signature = settle(store, path);
+            ack_relay(client, &url, &snapshot, &acknowledged);
+            signature
+        }
+        Err((_, message)) => fail(store, path, &message),
+    }
 }
 
 #[cfg(test)]
@@ -1015,11 +929,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_trims_and_caps_text() {
-        assert_eq!(sanitize_text("   hi there\n\n "), "hi there");
-        let wall = "a".repeat(MAX_TEXT_CHARS + 500);
-        assert_eq!(sanitize_text(&wall).len(), MAX_TEXT_CHARS);
+    fn sanitize_collapses_whitespace_and_caps_length() {
+        assert_eq!(sanitize_text("  hi   there\n\n"), "hi there");
         assert_eq!(sanitize_text("   "), "");
+        let wall = "a".repeat(MAX_TEXT_CHARS + 500);
+        assert_eq!(sanitize_text(&wall).chars().count(), MAX_TEXT_CHARS);
+        assert_eq!(sanitize_name("  Jo   Ann "), "Jo Ann");
+    }
+
+    #[test]
+    fn endpoint_accepts_an_origin_or_the_function_url() {
+        assert_eq!(endpoint("https://relay.vercel.app"), "https://relay.vercel.app/api/chat");
+        assert_eq!(endpoint("https://relay.vercel.app/"), "https://relay.vercel.app/api/chat");
+        assert_eq!(
+            endpoint("https://relay.vercel.app/api/chat"),
+            "https://relay.vercel.app/api/chat"
+        );
+        assert!(usable_url("HTTPS://relay.vercel.app/api/chat"));
+        assert!(usable_url(""));
+        assert!(!usable_url("ftp://relay.vercel.app"));
     }
 
     #[test]
@@ -1029,11 +957,13 @@ mod tests {
         let path = directory.join("chat.json");
         {
             let mut store = Store::load(&path);
-            assert!(!store.self_id.is_empty());
+            store.account_id = "acct-1".to_owned();
+            store.token = "token-1".to_owned();
             store.self_name = "Tester".to_owned();
-            store
-                .friends
-                .push(json!({"id":"peer-1","name":"Peer","addedMs":1,"unread":2}));
+            store.server_url = "https://relay.vercel.app".to_owned();
+            let mut friend = json!({"id":"peer-1","name":"Peer","addedMs":1,"unread":2});
+            friend["presence"] = json!({"online": true, "kind": "streaming"});
+            store.friends.push(friend);
             store.threads.insert(
                 "peer-1".to_owned(),
                 vec![json!({
@@ -1048,59 +978,79 @@ mod tests {
             store.save(&path);
         }
         let loaded = Store::load(&path);
+        assert_eq!(loaded.account_id, "acct-1");
+        assert_eq!(loaded.token, "token-1");
         assert_eq!(loaded.self_name, "Tester");
+        assert_eq!(loaded.server_url, "https://relay.vercel.app");
         assert_eq!(loaded.friends.len(), 1);
         assert_eq!(loaded.unread_total(), 2);
-        assert_eq!(loaded.threads["peer-1"][0]["text"], json!("hello"));
+        assert!(loaded.friends[0]["presence"].is_null());
+        let thread = loaded.threads.get("peer-1").expect("thread");
+        assert_eq!(thread[0]["text"], json!("hello"));
         let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
-    fn state_reports_friends_peers_and_unread() {
+    fn collected_mail_lands_once_and_counts_as_unread() {
         let mut store = Store::default();
-        store.self_id = "me".to_owned();
-        store.self_name = "Me".to_owned();
-        store
-            .friends
-            .push(json!({"id":"peer-1","name":"Peer","addedMs":1,"unread":1}));
-        store.peers.insert(
-            "peer-1".to_owned(),
-            Peer {
-                id: "peer-1".to_owned(),
-                name: "Peer".to_owned(),
-                host: "127.0.0.1".to_owned(),
-                port: 1234,
-                seen_ms: now_ms(),
-                lan: false,
-            },
-        );
-        let state = ChatService::state_value(&store, 4321);
-        assert_eq!(state["unreadTotal"], json!(1));
-        assert_eq!(state["friends"][0]["online"], json!(true));
-        assert_eq!(state["peers"][0]["port"], json!(1234));
-        assert_eq!(state["port"], json!(4321));
+        store.friends.push(json!({"id":"peer-1","name":"Peer","unread":0}));
+        let inbox = vec![
+            json!({"id":"m1","from":"peer-1","fromName":"Peer","text":"hi","tsMs":5}),
+            json!({"id":"m1","from":"peer-1","fromName":"Peer","text":"hi","tsMs":5}),
+            json!({"id":"m2","from":"peer-1","fromName":"Peer","text":" again ","tsMs":6}),
+        ];
+        let acknowledged = accept_inbox(&mut store, &inbox);
+        assert_eq!(acknowledged.len(), 3);
+        assert_eq!(store.threads.get("peer-1").expect("thread").len(), 2);
+        assert_eq!(store.friends[0]["unread"], json!(2));
+        assert_eq!(store.unread_total(), 2);
+        assert_eq!(store.last_incoming["peerName"], json!("Peer"));
+        assert_eq!(store.last_incoming["text"], json!("again"));
+        let signature = visible_signature(&store);
+        assert!(signature.contains("unread=2"));
     }
 
     #[test]
-    fn incoming_message_from_stranger_is_declined() {
-        let store = Arc::new(Mutex::new(Store::default()));
-        let path = std::env::temp_dir().join("opennow-chat-noop.json");
-        let (sender, _receiver) = mpsc::channel();
-        let reply = handle_incoming(
-            &store,
-            &path,
-            &sender,
-            0,
-            &json!({
-                "t": "msg",
-                "id": "msg-x",
-                "from": "stranger",
-                "name": "Stranger",
-                "text": "hey",
-                "tsMs": 1,
-            }),
-            "127.0.0.1",
-        );
-        assert_eq!(reply["t"], json!("decline"));
+    fn merging_friends_keeps_unread_and_adopts_presence() {
+        let local = vec![json!({"id":"peer-1","name":"Peer","addedMs":7,"unread":3})];
+        let remote = vec![
+            json!({"id":"peer-1","name":"Renamed","presence":{"kind":"queued"}}),
+            json!({"id":"peer-2","name":"Second"}),
+        ];
+        let merged = merge_friends(&local, &remote);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0]["name"], json!("Renamed"));
+        assert_eq!(merged[0]["unread"], json!(3));
+        assert_eq!(merged[0]["addedMs"], json!(7));
+        assert_eq!(merged[0]["presence"]["kind"], json!("queued"));
+        assert_eq!(merged[1]["unread"], json!(0));
+        assert!(merged[1]["addedMs"].is_null());
+    }
+
+    #[test]
+    fn a_message_is_on_disk_before_the_relay_sees_it() {
+        let directory = std::env::temp_dir().join(format!("opennow-chat-send-{}", now_ms()));
+        std::fs::create_dir_all(&directory).expect("test directory");
+        let (events, _receiver) = mpsc::channel::<Value>();
+        let service = ChatService::new(&directory, events).expect("chat service");
+        service.configure("", "").expect("configure");
+        {
+            let mut store = service.store.lock().expect("chat store poisoned");
+            store.friends.push(json!({"id":"peer-1","name":"Peer","unread":0}));
+        }
+        let message = service.send("peer-1", "  ready?  ").expect("send");
+        assert_eq!(message["text"], json!("ready?"));
+        assert_eq!(message["delivered"], json!(false));
+        let written = std::fs::read_to_string(directory.join("chat.json")).expect("chat.json");
+        assert!(written.contains("ready?"), "the message never reached the disk");
+        let state = service.state();
+        assert_eq!(state["configured"], json!(false));
+        assert_eq!(state["threads"]["peer-1"][0]["text"], json!("ready?"));
+        let refused = service.send("peer-9", "hi");
+        assert_eq!(refused.err().map(|(code, _)| code), Some("chat_not_friends".to_owned()));
+        let short = service.search("a");
+        assert_eq!(short.err().map(|(code, _)| code), Some("chat_query_short".to_owned()));
+        drop(service);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

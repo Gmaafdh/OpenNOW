@@ -275,12 +275,32 @@ FocusScope {
         z: 125
         onSettingsRequested: AppController.navigate("settings-account")
     }
+    DesktopChatPanel {
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: DesktopTokens.px(24)
+        anchors.bottomMargin: DesktopTokens.px(64)
+        open: ShellStore.chatPanelOpen && !root.signInVisible && !root.profileRouteVisible
+        z: 124
+        onClosed: if (pageLoader.item) pageLoader.item.forceActiveFocus()
+    }
+    Shortcut {
+        objectName: "chatToggleShortcut"
+        sequence: "Ctrl+F"
+        context: Qt.ApplicationShortcut
+        enabled: !root.signInVisible && !root.profileRouteVisible
+        onActivated: ShellStore.toggleChatPanel()
+    }
     DesktopChatToast {
         objectName: "desktopChatToast"
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.rightMargin: DesktopTokens.px(24)
         anchors.bottomMargin: DesktopTokens.px(92)
+        // The chat panel owns the bottom-right corner while it is open, so the
+        // notice steps left of it instead of being painted over.
+        anchors.rightMargin: ShellStore.chatPanelOpen
+            ? DesktopTokens.px(24) + DesktopTokens.px(384) + DesktopTokens.px(12)
+            : DesktopTokens.px(24)
         active: !root.signInVisible && !root.profileRouteVisible
         z: 126
     }

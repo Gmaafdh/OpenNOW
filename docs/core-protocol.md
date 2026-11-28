@@ -516,7 +516,57 @@ and artwork only near the viewport, using the section's local category ID
 - `updater.highlights.get`, `updater.highlights.ack`
 - `social.capabilities.get`
 - `discord.activity.sync`, `discord.activity.clear`
+- `chat.state`, `chat.start`, `chat.configure`, `chat.search`, `chat.request`, `chat.respond`
+- `chat.remove`, `chat.send`, `chat.markRead`, `chat.presence`
 - `feedback.submit`, `bug_report.submit`, `bug_report.incident`, `analytics.track`
+
+### Friends chat (`chat.v2`)
+
+`chat.v2` replaces `chat.v1`. Chat is not a peer-to-peer transport any more: the
+shell talks to a relay the user hosts, and the core owns every HTTP call so a
+slow or unreachable relay can never hold up session or queue traffic on the same
+dispatch path.
+
+Methods:
+
+- `chat.state` returns the whole surface: `configured`, `serverUrl`, `connected`,
+  `error`, `accountId`, `selfName`, `friends`, `pending`, `threads`,
+  `unreadTotal`, `lastIncoming`, `activity` and `search`.
+- `chat.start` `{name}` records the display name this install registers with.
+- `chat.configure` `{url,name}` stores the relay address in the profile's
+  `chat.json`. The URL is not a `settings.set` key: the allow-list there is the
+  shipped defaults, and a chat relay is per-profile data.
+- `chat.search` `{query}` asks the relay for accounts whose name contains the
+  query (two characters minimum). Results land in `search.results`.
+- `chat.request` `{peerId,name}` sends a friendship request, `chat.respond`
+  `{peerId,accept}` answers one, `chat.remove` `{peerId}` ends the friendship.
+- `chat.send` `{peerId,text}` appends the message to the local thread and returns
+  it; the worker delivers it later. The reply is the message, not the state.
+- `chat.markRead` `{peerId}` clears that friend's unread count.
+- `chat.presence` `{kind,title,queuePosition}` publishes what this install is
+  doing. `kind` is one of `streaming`, `queued`, `starting`; anything else is
+  stored as `idle`. It returns the stored activity and emits no event.
+
+Every mutating method except `chat.presence` also emits `chat.changed` with the
+full state, which is the only channel the shell listens to.
+
+Storage and delivery:
+
+- Each profile keeps `chat.json` (`version` 2) with `accountId`, `token`,
+  `selfName`, `serverUrl`, `friends`, `pending`, `threads` and `lastIncoming`.
+  Writes go to a temporary file and are renamed into place.
+- Presence is never persisted: it is a live fact about the other install.
+- Outbound messages are written to the local thread with `delivered: false`
+  before the worker posts them, and flipped to `true` only after the relay
+  accepts them. A message therefore survives a relay that is down.
+- Inbound mail is appended to the local thread, saved to disk, and only then
+  acknowledged with `ack`. Acknowledging is what deletes mail from the relay, so
+  a crash costs a duplicate, never a message. The relay keeps no transcript.
+- The worker polls every four seconds, publishing `activity` on each poll; the
+  relay expires presence after 45 seconds, which is what makes a friend appear
+  offline.
+- The worker only emits `chat.changed` when the rendered surface actually
+  changed, so an unchanged poll is silent.
 
 ### Usage & bug reports (`automaticBugReports.v2`)
 
