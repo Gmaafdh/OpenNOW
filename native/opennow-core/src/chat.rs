@@ -633,6 +633,7 @@ impl ChatService {
             "queuePosition": queue_position,
             "tsMs": now_ms(),
         });
+        let stamp = activity["tsMs"].as_u64().unwrap_or(0);
         let moved = {
             let mut store = self.store.lock().expect("chat store poisoned");
             let moved = store.activity["kind"] != activity["kind"]
@@ -641,7 +642,7 @@ impl ChatService {
             // Seconds in a stream become playtime: each publish while
             // streaming adds the slice since the previous one, capped so a
             // laptop waking from sleep cannot invent hours.
-            let now = activity["tsMs"].as_u64().unwrap_or(0);
+            let now = stamp;
             if cleaned == "streaming" && !sanitize_name(title).is_empty() {
                 if store.last_stream_ms > 0 && now > store.last_stream_ms {
                     let delta = (now - store.last_stream_ms).min(120_000);
@@ -867,16 +868,16 @@ fn base64_encode(bytes: &[u8]) -> String {
         let second = *chunk.get(1).unwrap_or(&0) as u32;
         let third = *chunk.get(2).unwrap_or(&0) as u32;
         let triple = (first << 16) | (second << 8) | third;
-        out.push(TABLE[(triple >> 18) & 63] as char);
-        out.push(TABLE[(triple >> 12) & 63] as char);
+        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
         let tail = if chunk.len() > 1 {
-            TABLE[(triple >> 6) & 63] as char
+            TABLE[((triple >> 6) & 63) as usize] as char
         } else {
             '='
         };
         out.push(tail);
         let last = if chunk.len() > 2 {
-            TABLE[triple & 63] as char
+            TABLE[(triple & 63) as usize] as char
         } else {
             '='
         };
