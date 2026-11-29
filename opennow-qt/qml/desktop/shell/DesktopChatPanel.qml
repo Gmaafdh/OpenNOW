@@ -2,9 +2,11 @@ import QtQuick
 import QtQuick.Controls
 import OpenNOW
 
-// The chat surface: a translucent panel pinned to the bottom-right corner of the
-// shell, shown and hidden with Ctrl+F. Friends and what they are doing right now
-// are on the first page; picking one opens the conversation.
+// The chat surface: a transparent panel pinned to the bottom-right corner of
+// the shell, shown and hidden with Ctrl+F. Only the bubbles, the friend rows
+// and the composer carry a fill, so the app keeps showing through the chrome.
+// Friends and what they are doing right now are on the first page; picking one
+// opens the conversation.
 FocusScope {
     id: root
     objectName: "desktopChatPanel"
@@ -27,7 +29,6 @@ FocusScope {
     readonly property var friends: ShellStore.chatFriends
     readonly property var thread: chat.threads && root.peerId !== ""
         ? (chat.threads[root.peerId] || []) : []
-    readonly property color panelFill: Qt.rgba(Theme.shell.r, Theme.shell.g, Theme.shell.b, 0.92)
 
     function peer() {
         for (const friend of friends)
@@ -69,9 +70,7 @@ FocusScope {
         id: panel
         anchors.fill: parent
         radius: 24
-        color: root.panelFill
-        border.width: 1
-        border.color: DesktopTokens.seam
+        color: "transparent"
     }
 
     // ── header ──────────────────────────────────────────────────────────
@@ -155,12 +154,6 @@ FocusScope {
             onClicked: root.close()
         }
 
-        Rectangle {
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: 1
-            color: DesktopTokens.seamSoft
-        }
     }
 
     // ── page one: friends ───────────────────────────────────────────────
@@ -314,10 +307,13 @@ FocusScope {
 
                 Rectangle {
                     id: bubble
+                    // Own messages hug the right edge of the view and never
+                    // cross it: the text cap below keeps the bubble at least a
+                    // gutter narrower than the view, so parent.width - width
+                    // stays positive and the whole message stays visible.
                     x: mine ? parent.width - width : 0
-                    width: Math.min(bubbleColumn.implicitWidth + DesktopTokens.px(20),
-                        threadView.width - DesktopTokens.px(24))
-                    height: bubbleColumn.implicitHeight + DesktopTokens.px(20)
+                    width: bubbleColumn.width + DesktopTokens.px(20)
+                    height: bubbleColumn.height + DesktopTokens.px(20)
                     radius: 12
                     color: mine ? DesktopTokens.raisedStrong : DesktopTokens.raised
                     border.width: 1
@@ -326,13 +322,17 @@ FocusScope {
                     Column {
                         id: bubbleColumn
                         anchors.left: parent.left
-                        anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.margins: DesktopTokens.px(10)
                         spacing: 3
+                        width: bubbleText.width
                         Text {
                             id: bubbleText
-                            width: parent.width
+                            // Measured from the text itself: short messages get
+                            // a snug bubble, long ones wrap at the cap instead
+                            // of clipping against the panel edge.
+                            width: Math.min(implicitWidth,
+                                threadView.width - DesktopTokens.px(44))
                             text: String(modelData.text || "")
                             color: DesktopTokens.textHigh
                             font.family: DesktopTokens.bodyFont

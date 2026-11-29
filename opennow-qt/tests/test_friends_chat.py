@@ -47,12 +47,20 @@ class ChatPanelSurfaceTest(unittest.TestCase):
                      "chatPanelFriends", "chatPanelThread", "chatPanelComposer", "chatPanelSend"]:
             self.assertIn(f'objectName: "{name}"', PANEL)
 
-    def test_panel_is_translucent_and_corner_sized(self) -> None:
-        # A translucent panel reads as an overlay, an opaque one reads as a page.
-        self.assertIn("Qt.rgba(Theme.shell.r, Theme.shell.g, Theme.shell.b, 0.92)", PANEL)
+    def test_panel_is_transparent_and_corner_sized(self) -> None:
+        # The chrome is see-through on purpose: only bubbles, rows and the
+        # composer carry a fill, so the panel reads as an overlay, not a page.
+        self.assertIn('color: "transparent"', PANEL)
         self.assertIn("width: DesktopTokens.px(384)", PANEL)
         self.assertIn("height: DesktopTokens.px(540)", PANEL)
         self.assertIn("visible: open", PANEL)
+
+    def test_message_bubbles_wrap_inside_the_view(self) -> None:
+        # A sent bubble hugs the right edge; capping the text from its own
+        # implicit width is what keeps long messages from clipping there.
+        self.assertIn("width: Math.min(implicitWidth,", PANEL)
+        self.assertIn("threadView.width - DesktopTokens.px(44)", PANEL)
+        self.assertIn("x: mine ? parent.width - width : 0", PANEL)
 
     def test_panel_close_only_writes_the_store(self) -> None:
         # `open` is bound by the shell, so a local assignment here would break the
