@@ -62,13 +62,25 @@ FocusScope {
     readonly property var newGames: root.takeGames(root.games, Math.max(0, root.games.length - 12), 12)
     readonly property bool friendsAvailable: Boolean(ShellStore.socialCapabilities && ShellStore.socialCapabilities.friendsAvailable)
     readonly property int railGap: 14
-    readonly property int railInnerWidth: Math.max(200, contentFlick.width - 48)
+    readonly property int railInset: friendsRail.visible ? DesktopTokens.px(268) : 0
+    readonly property int railInnerWidth: Math.max(200, contentFlick.width - 48 - root.railInset)
     readonly property int homeTileCount: {
         const fit = Math.max(1, Math.floor((root.railInnerWidth + root.railGap) / (132 + root.railGap)))
         return Math.max(1, Math.min(fit, 8))
     }
     readonly property int homeTileWidth: Math.max(112, Math.floor((root.railInnerWidth - root.railGap * (root.homeTileCount - 1)) / root.homeTileCount))
     readonly property int homeTileHeight: Math.round(root.homeTileWidth * 168 / 112) + DesktopTokens.px(46)
+
+    DesktopHomeFriendsRail {
+        id: friendsRail
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.topMargin: DesktopTokens.px(18)
+        anchors.rightMargin: DesktopTokens.px(18)
+        anchors.bottomMargin: DesktopTokens.px(18)
+        visible: ShellStore.chatFriends.length > 0
+    }
 
     function takeGames(source, start, limit) {
         const list = source || []
@@ -221,7 +233,7 @@ FocusScope {
             id: homeColumn
             x: 24
             y: 18
-            width: contentFlick.width - 48
+            width: contentFlick.width - 48 - root.railInset
             spacing: 18
 
             Item {

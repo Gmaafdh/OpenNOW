@@ -87,6 +87,7 @@ FocusScope {
         if (value === "friends") return friendsComponent
         if (value.indexOf("settings") === 0 || value === "controllers") return settingsComponent
         if (value === "library" || value === "game-detail") return libraryComponent
+        if (value === "profile") return profileComponent
         return homeComponent
     }
     function toggleConsoleMode() {
@@ -368,6 +369,7 @@ FocusScope {
         }
     }
     Component { id: friendsComponent; DesktopFriendsScreen {} }
+    Component { id: profileComponent; DesktopProfileScreen {} }
     Component {
         id: settingsComponent
         DesktopSettingsScreen {

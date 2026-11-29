@@ -4273,6 +4273,25 @@ QtObject {
     readonly property bool chatConnected: Boolean(chatState && chatState.connected)
     readonly property string chatError: chatState ? String(chatState.error || "") : ""
 
+    readonly property var chatAvatars: root.chatState && root.chatState.avatars
+        ? root.chatState.avatars : ({})
+    readonly property var chatStats: root.chatState && root.chatState.stats
+        ? root.chatState.stats : ({})
+    readonly property string chatBio: root.chatState ? String(root.chatState.bio || "") : ""
+    readonly property string chatOwnName: root.chatState
+        ? String(root.chatState.chatName || "") : ""
+    readonly property var chatProfileView: root.chatState && root.chatState.profile
+        ? root.chatState.profile : null
+    // Whose profile page is open: empty means your own.
+    property string profilePeerId: ""
+
+    property Timer chatStatsTimer: Timer {
+        interval: 60000
+        repeat: true
+        running: root.ready
+        onTriggered: root.chatPublishStats()
+    }
+
     property Timer chatPresenceTimer: Timer {
         interval: 15000
         repeat: true
@@ -4293,9 +4312,59 @@ QtObject {
         chatPresenceKey = ""
         chatPresencePosition = -1
         CoreClient.request("chat.start", {name: chatName()}, 5000)
+        // A picture this device already knows becomes the official one: the
+        // core uploads it once while the relay still has none for the account.
+        const user = authSession && authSession.user ? authSession.user : ""
+        const face = customProfileImageFor(user)
+        if (face !== "")
+            CoreClient.request("chat.setAvatar", {path: face}, 8000)
     }
     function chatConfigure(url) {
         CoreClient.request("chat.configure", {url: String(url || "").trim(), name: chatName()}, 8000)
+    }
+    function chatRename(name) {
+        CoreClient.request("chat.rename", {name: String(name || "").trim()}, 8000)
+    }
+    function chatSetBio(bio) {
+        CoreClient.request("chat.setProfile", {bio: String(bio || "")}, 8000)
+    }
+    function chatPublishStats() {
+        CoreClient.request("chat.publishStats", {stats: chatStats}, 8000)
+    }
+    function chatSetAvatar(path) {
+        CoreClient.request("chat.setAvatar", {path: String(path || "")}, 8000)
+    }
+    function chatFetchAvatar(peerId) {
+        CoreClient.request("chat.fetchAvatar", {peerId: String(peerId || "")}, 8000)
+    }
+    function chatFetchProfile(peerId) {
+        CoreClient.request("chat.fetchProfile", {peerId: String(peerId || "")}, 8000)
+    }
+    function chatAvatarSource(peerId) {
+        const row = chatAvatars[String(peerId || "")]
+        return row && row.dataUrl ? String(row.dataUrl) : ""
+    }
+    function chatTopStats(stats, limit) {
+        const source = stats || {}
+        const list = []
+        for (const title of Object.keys(source))
+            list.push({title: title, seconds: Number(source[title] || 0)})
+        list.sort((left, right) => right.seconds - left.seconds)
+        return list.slice(0, Math.max(0, Number(limit || 5)))
+    }
+    function chatFormatSeconds(total) {
+        const seconds = Number(total || 0)
+        if (seconds < 60)
+            return qsTr("Just started")
+        const hours = Math.floor(seconds / 3600)
+        const minutes = Math.round((seconds % 3600) / 60)
+        if (hours > 0)
+            return qsTr("%1 h %2 m").arg(hours).arg(minutes)
+        return qsTr("%1 m").arg(minutes)
+    }
+    function openProfile(peerId) {
+        profilePeerId = String(peerId || "")
+        AppController.navigate("profile")
     }
     function chatSearch(query) {
         CoreClient.request("chat.search", {query: String(query || "").trim()}, 8000)

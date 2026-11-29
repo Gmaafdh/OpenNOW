@@ -564,6 +564,14 @@ Storage and delivery:
 - Outbound messages are written to the local thread with `delivered: false`
   before the worker posts them, and flipped to `true` only after the relay
   accepts them. A message therefore survives a relay that is down.
+- Profiles travel through the relay too: `chat.rename` changes this login's
+  username (names are unique per relay, a taken one answers
+  `chat_name_taken`), `chat.setProfile` publishes a bio of up to 240 chars and
+  the playtime stats the worker accumulates while streaming, `chat.setAvatar`
+  uploads a local picture as a data URL (260k chars cap) that every device and
+  friend can pull with `chat.avatar`, and `chat.fetchProfile` returns the
+  bundle a profile page shows. Avatars live in their own relay key and ride
+  along as a revision on presence, so a client only fetches what changed.
 - Inbound mail is appended to the local thread, saved to disk, and only then
   acknowledged with `ack`. Acknowledging is what deletes mail from the relay, so
   a crash costs a duplicate, never a message. The relay keeps no transcript.

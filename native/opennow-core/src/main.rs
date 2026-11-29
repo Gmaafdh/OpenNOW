@@ -485,6 +485,30 @@ fn dispatch(
             .chat
             .mark_read(params["peerId"].as_str().unwrap_or(""))
             .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.rename" => core
+            .chat
+            .rename(params["name"].as_str().unwrap_or(""))
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.setProfile" => core
+            .chat
+            .set_bio(params["bio"].as_str().unwrap_or(""))
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.publishStats" => core
+            .chat
+            .publish_stats(&params["stats"])
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.setAvatar" => core
+            .chat
+            .set_avatar(params["path"].as_str().unwrap_or(""))
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.fetchAvatar" => core
+            .chat
+            .fetch_avatar(params["peerId"].as_str().unwrap_or(""))
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.fetchProfile" => core
+            .chat
+            .fetch_profile(params["peerId"].as_str().unwrap_or(""))
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
         "chat.presence" => Ok((core.chat.presence(params), None)),
         "app.status" => Ok((
             json!({"status":"ready", "version":version::APPLICATION_VERSION}),

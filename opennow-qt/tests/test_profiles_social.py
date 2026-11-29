@@ -1,0 +1,115 @@
+"""Pins for the social round: home friends rail, profile pages, relay
+usernames, bios, playtime and profile pictures that follow the account."""
+
+import json
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SERVER = ROOT / "server"
+CORE = ROOT / "native" / "opennow-core" / "src"
+QML = ROOT / "opennow-qt" / "qml"
+
+HANDLERS = (SERVER / "lib" / "handlers.js").read_text(encoding="utf-8")
+CHAT = (CORE / "chat.rs").read_text(encoding="utf-8")
+MAIN = (CORE / "main.rs").read_text(encoding="utf-8")
+STORE = (QML / "state" / "ShellStore.qml").read_text(encoding="utf-8")
+APP = (QML / "desktop" / "shell" / "DesktopApp.qml").read_text(encoding="utf-8")
+HOME = (QML / "desktop" / "home" / "DesktopHomeScreen.qml").read_text(encoding="utf-8")
+RAIL = (QML / "desktop" / "home" / "DesktopHomeFriendsRail.qml").read_text(encoding="utf-8")
+AVATAR = (QML / "desktop" / "components" / "DesktopChatAvatar.qml").read_text(encoding="utf-8")
+PROFILE = (QML / "desktop" / "profile" / "DesktopProfileScreen.qml").read_text(encoding="utf-8")
+PANEL = (QML / "desktop" / "shell" / "DesktopChatPanel.qml").read_text(encoding="utf-8")
+FRIENDS = (QML / "desktop" / "friends" / "DesktopFriendsScreen.qml").read_text(encoding="utf-8")
+CMAKE = (ROOT / "opennow-qt" / "cmake" / "QmlModule.cmake").read_text(encoding="utf-8")
+DOC = (ROOT / "docs" / "core-protocol.md").read_text(encoding="utf-8")
+LOCALES = json.loads((ROOT / "locales" / "en.json").read_text(encoding="utf-8"))
+
+
+class RelayProfileTest(unittest.TestCase):
+    def test_relay_serves_profiles_rename_and_pictures(self) -> None:
+        for action in ["rename", "setProfile", "setAvatar", "avatar", "profile"]:
+            self.assertIn(f'case "{action}":', HANDLERS)
+        self.assertIn("chat_name_taken", HANDLERS)
+        self.assertIn("opennow:chat:avatar:", HANDLERS)
+        for cap in ["MAX_BIO_CHARS", "MAX_AVATAR_CHARS", "MAX_STATS_TITLES"]:
+            self.assertIn(cap, HANDLERS)
+
+    def test_names_are_unique_per_relay(self) -> None:
+        # Both a brand-new register and a rename must refuse a held name, or
+        # searching by name could answer with two different people; the core
+        # knows the code so a fresh install can retry with a suffix.
+        self.assertEqual(HANDLERS.count("chat_name_taken"), 2)
+        self.assertIn("chat_name_taken", CHAT)
+
+
+class CoreProfileTest(unittest.TestCase):
+    def test_core_tracks_playtime_and_pictures(self) -> None:
+        for needle in ["fn base64_encode", "fn local_path", "fn push_pending_avatar",
+                       "pub fn rename", "pub fn set_bio", "pub fn publish_stats",
+                       "pub fn fetch_avatar", "pub fn fetch_profile"]:
+            self.assertIn(needle, CHAT)
+        self.assertIn('"avatarRev"', CHAT)
+        self.assertIn("last_stream_ms", CHAT)
+
+    def test_dispatch_exposes_the_profile_methods(self) -> None:
+        for method in ["chat.rename", "chat.setProfile", "chat.publishStats",
+                       "chat.setAvatar", "chat.fetchAvatar", "chat.fetchProfile"]:
+            self.assertIn(f'"{method}"', MAIN)
+
+    def test_protocol_doc_covers_profiles(self) -> None:
+        self.assertIn("chat.rename", DOC)
+        self.assertIn("chat.fetchProfile", DOC)
+
+
+class ShellSocialSurfaceTest(unittest.TestCase):
+    def test_shell_helpers_exist(self) -> None:
+        for fn in ["function chatRename", "function chatSetBio", "function chatPublishStats",
+                   "function chatSetAvatar", "function chatFetchAvatar",
+                   "function chatFetchProfile", "function chatAvatarSource",
+                   "function chatTopStats", "function chatFormatSeconds",
+                   "function openProfile"]:
+            self.assertIn(fn, STORE)
+        self.assertIn("property Timer chatStatsTimer", STORE)
+
+    def test_existing_profile_picture_becomes_the_official_one(self) -> None:
+        # A picture set on any device before the relay existed is uploaded on
+        # chat start, so friends and other devices see the same face.
+        start = STORE.split("function chatStart()", 1)[1].split("function chatConfigure", 1)[0]
+        self.assertIn("customProfileImageFor", start)
+        self.assertIn("chat.setAvatar", start)
+
+    def test_home_page_grows_a_friends_column(self) -> None:
+        self.assertIn("DesktopHomeFriendsRail {", HOME)
+        self.assertIn("objectName: \"desktopHomeFriendsRail\"", RAIL)
+        self.assertIn("objectName: \"homeFriendsRailList\"", RAIL)
+        self.assertIn("railInset", HOME)
+
+    def test_profile_page_and_route_exist(self) -> None:
+        self.assertIn('if (value === "profile") return profileComponent', APP)
+        self.assertIn("DesktopProfileScreen {}", APP)
+        for name in ["desktopProfileScreen", "profileFace", "profileBioField",
+                     "profileNameSave", "profileMessageButton", "profileFacePicker"]:
+            self.assertIn(f'objectName: "{name}"', PROFILE)
+
+    def test_faces_show_up_where_friends_are_listed(self) -> None:
+        for surface in [RAIL, PANEL, FRIENDS, PROFILE]:
+            self.assertIn("DesktopChatAvatar {", surface)
+        self.assertIn("objectName: \"desktopChatAvatar\"", AVATAR)
+
+    def test_new_screens_are_registered_with_the_qml_module(self) -> None:
+        for entry in ["qml/desktop/components/DesktopChatAvatar.qml",
+                      "qml/desktop/home/DesktopHomeFriendsRail.qml",
+                      "qml/desktop/profile/DesktopProfileScreen.qml"]:
+            self.assertIn(entry, CMAKE)
+
+    def test_locale_covers_the_social_strings(self) -> None:
+        table = LOCALES["desktopQt"]
+        for index in range(277, 301):
+            self.assertIn(f"s_{index:04d}", table)
+        self.assertEqual(table["s_0298"], "Just started")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -497,6 +497,21 @@ FocusScope {
                                     anchors.rightMargin: DesktopTokens.px(12)
                                     spacing: DesktopTokens.px(10)
 
+                                    DesktopChatAvatar {
+                                        peerId: String(modelData.id || "")
+                                        name: String(modelData.name || "")
+                                        width: DesktopTokens.px(38)
+                                        height: DesktopTokens.px(38)
+                                        anchors.verticalCenter: parent.verticalCenter
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            Accessible.name: qsTr("Open %1's profile").arg(String(modelData.name || ""))
+                                            onClicked: ShellStore.openProfile(String(modelData.id || ""))
+                                        }
+                                    }
+
                                     Rectangle {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 10

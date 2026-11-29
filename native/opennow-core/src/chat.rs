@@ -83,6 +83,15 @@ struct Store {
     /// in as somebody else never renames the previous person's account.
     credentials: BTreeMap<String, (String, String)>,
     account_owner: String,
+    /// The relay username each login chose, when it differs from the login.
+    names: BTreeMap<String, String>,
+    bio: String,
+    stats: BTreeMap<String, u64>,
+    avatar_rev: u64,
+    avatar_path: String,
+    avatars: BTreeMap<String, Value>,
+    profile_view: Value,
+    last_stream_ms: u64,
     server_url: String,
     friends: Vec<Value>,
     pending: Vec<Value>,
@@ -103,6 +112,8 @@ struct Snapshot {
     token: String,
     self_name: String,
     registered_name: String,
+    chat_name: String,
+    avatar_rev: u64,
     activity: Value,
 }
 
@@ -161,6 +172,23 @@ impl Store {
             }
         }
         store.account_owner = raw["accountOwner"].as_str().unwrap_or("").to_owned();
+        store.bio = raw["bio"].as_str().unwrap_or("").to_owned();
+        if let Some(stats) = raw["stats"].as_object() {
+            for (title, seconds) in stats {
+                let value = seconds.as_u64().unwrap_or(0);
+                if !title.is_empty() && value > 0 {
+                    store.stats.insert(title.clone(), value);
+                }
+            }
+        }
+        if let Some(names) = raw["names"].as_object() {
+            for (login, name) in names {
+                let value = name.as_str().unwrap_or("");
+                if !login.is_empty() && !value.is_empty() {
+                    store.names.insert(login.clone(), value.to_owned());
+                }
+            }
+        }
         store.last_incoming = raw["lastIncoming"].clone();
         store
     }
@@ -198,6 +226,17 @@ impl Store {
             "selfName": self.self_name,
             "accountOwner": self.account_owner.clone(),
             "credentials": credentials,
+            "bio": self.bio.clone(),
+            "stats": self
+                .stats
+                .iter()
+                .map(|(title, seconds)| (title.clone(), json!(seconds)))
+                .collect::<Map<String, Value>>(),
+            "names": self
+                .names
+                .iter()
+                .map(|(login, name)| (login.clone(), json!(name)))
+                .collect::<Map<String, Value>>(),
             "serverUrl": self.server_url,
             "friends": friends,
             "pending": self.pending.clone(),
@@ -218,6 +257,10 @@ impl Store {
 
     fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
+    }
+
+    fn chat_name_for(&self, login: &str) -> String {
+        self.names.get(login).cloned().unwrap_or_default()
     }
 
     fn friend_index(&self, peer_id: &str) -> Option<usize> {
@@ -300,6 +343,16 @@ impl ChatService {
             "lastIncoming": store.last_incoming.clone(),
             "activity": store.activity.clone(),
             "search": store.search.clone(),
+            "bio": store.bio.clone(),
+            "chatName": store.chat_name_for(&store.self_name),
+            "avatarRev": store.avatar_rev,
+            "stats": store
+                .stats
+                .iter()
+                .map(|(title, seconds)| (title.clone(), json!(seconds)))
+                .collect::<Map<String, Value>>(),
+            "avatars": store.avatars.clone(),
+            "profile": store.profile_view.clone(),
         })
     }
 
@@ -485,6 +538,71 @@ impl ChatService {
         Ok(message)
     }
 
+    /// Changes this login's username on the relay. Names are unique there, so
+    /// a taken one answers chat_name_taken and the shell shows why.
+    pub fn rename(&self, name: &str) -> Result<Value, (String, String)> {
+        let cleaned = sanitize_name(name);
+        if cleaned.is_empty() {
+            return Err(("chat_bad_name".to_owned(), "A name is required".to_owned()));
+        }
+        self.require_server()?;
+        self.push_intent(json!({"action": "rename", "name": cleaned}));
+        Ok(self.state())
+    }
+
+    pub fn set_bio(&self, bio: &str) -> Result<Value, (String, String)> {
+        let cleaned = bio.trim().chars().take(240).collect::<String>();
+        {
+            let mut store = self.store.lock().expect("chat store poisoned");
+            store.bio = cleaned.clone();
+            store.mark_dirty();
+        }
+        if self.require_server().is_ok() {
+            self.push_intent(json!({"action": "setProfile", "bio": cleaned}));
+        }
+        self.persist();
+        self.emit();
+        Ok(self.state())
+    }
+
+    /// Playtime accrues locally while a stream runs; publishing it lets the
+    /// profile page on any device show the same numbers.
+    pub fn publish_stats(&self, stats: &Value) -> Result<Value, (String, String)> {
+        if self.require_server().is_ok() {
+            self.push_intent(json!({"action": "setProfile", "stats": stats.clone()}));
+        }
+        Ok(self.state())
+    }
+
+    /// Remembers a local picture; the worker encodes and uploads it, so the
+    /// same face follows the account to every device and every friend.
+    pub fn set_avatar(&self, path: &str) -> Result<Value, (String, String)> {
+        let cleaned = path.trim().to_owned();
+        if cleaned.is_empty() {
+            return Err(("chat_bad_avatar".to_owned(), "Pick a picture".to_owned()));
+        }
+        {
+            let mut store = self.store.lock().expect("chat store poisoned");
+            store.avatar_path = cleaned;
+            store.mark_dirty();
+        }
+        self.wake.store(true, Ordering::Relaxed);
+        self.emit();
+        Ok(self.state())
+    }
+
+    pub fn fetch_avatar(&self, peer_id: &str) -> Result<Value, (String, String)> {
+        self.require_server()?;
+        self.push_intent(json!({"action": "avatar", "peerId": peer_id}));
+        Ok(self.state())
+    }
+
+    pub fn fetch_profile(&self, peer_id: &str) -> Result<Value, (String, String)> {
+        self.require_server()?;
+        self.push_intent(json!({"action": "profile", "peerId": peer_id}));
+        Ok(self.state())
+    }
+
     pub fn mark_read(&self, peer_id: &str) -> Result<Value, (String, String)> {
         {
             let mut store = self.store.lock().expect("chat store poisoned");
@@ -520,6 +638,25 @@ impl ChatService {
             let moved = store.activity["kind"] != activity["kind"]
                 || store.activity["title"] != activity["title"];
             store.activity = activity;
+            // Seconds in a stream become playtime: each publish while
+            // streaming adds the slice since the previous one, capped so a
+            // laptop waking from sleep cannot invent hours.
+            let now = activity["tsMs"].as_u64().unwrap_or(0);
+            if cleaned == "streaming" && !sanitize_name(title).is_empty() {
+                if store.last_stream_ms > 0 && now > store.last_stream_ms {
+                    let delta = (now - store.last_stream_ms).min(120_000);
+                    let gained = delta / 1000;
+                    if gained > 0 {
+                        let key = sanitize_name(title);
+                        let total = store.stats.entry(key).or_insert(0);
+                        *total += gained;
+                        store.mark_dirty();
+                    }
+                }
+                store.last_stream_ms = now;
+            } else {
+                store.last_stream_ms = 0;
+            }
             moved
         };
         if moved {
@@ -601,12 +738,29 @@ fn register(
     url: &str,
     snapshot: &Snapshot,
 ) -> Result<(String, String, String), (String, String)> {
-    let mut payload = json!({"action": "register", "name": snapshot.self_name});
+    let desired = if snapshot.chat_name.is_empty() {
+        snapshot.self_name.clone()
+    } else {
+        snapshot.chat_name.clone()
+    };
+    let mut payload = json!({"action": "register", "name": desired});
     if !snapshot.account_id.is_empty() {
         payload["accountId"] = json!(snapshot.account_id);
         payload["token"] = json!(snapshot.token);
     }
-    let reply = call(client, url, &payload)?;
+    let reply = match call(client, url, &payload) {
+        Ok(reply) => reply,
+        Err((code, message)) => {
+            // Names are unique per relay; a suffix keeps a brand-new install
+            // registerable when somebody else already holds the name.
+            if code != "chat_name_taken" || !snapshot.account_id.is_empty() {
+                return Err((code, message));
+            }
+            let suffix = now_ms() % 10_000;
+            payload["name"] = json!(format!("{desired}-{suffix:04}"));
+            call(client, url, &payload)?
+        }
+    };
     let account_id = reply["accountId"].as_str().unwrap_or("").to_owned();
     if account_id.is_empty() {
         return Err((
@@ -617,6 +771,110 @@ fn register(
     let token = reply["token"].as_str().unwrap_or("").to_owned();
     let name = reply["name"].as_str().unwrap_or("").to_owned();
     Ok((account_id, token, name))
+}
+
+/// A picture chosen on any device becomes the official one: while the relay
+/// still has none for this account, the pending local file is encoded and
+/// uploaded once, and from then on every device and every friend sees it.
+fn push_pending_avatar(client: &Client, url: &str, snapshot: &Snapshot, store: &Arc<Mutex<Store>>) {
+    let path = {
+        let guard = store.lock().expect("chat store poisoned");
+        if guard.avatar_rev > 0 {
+            return;
+        }
+        guard.avatar_path.clone()
+    };
+    if path.is_empty() {
+        return;
+    }
+    let Some(data_url) = avatar_data_url(&path) else {
+        let mut guard = store.lock().expect("chat store poisoned");
+        guard.avatar_path.clear();
+        return;
+    };
+    let payload = json!({
+        "action": "setAvatar",
+        "accountId": snapshot.account_id,
+        "token": snapshot.token,
+        "dataUrl": data_url,
+    });
+    let outcome = call(client, url, &payload);
+    apply_intent(store, "setAvatar", &outcome);
+}
+
+fn avatar_data_url(path: &str) -> Option<String> {
+    let bytes = std::fs::read(local_path(path)).ok()?;
+    if bytes.is_empty() || bytes.len() > 190_000 {
+        return None;
+    }
+    let lower = path.to_ascii_lowercase();
+    let mime = if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else {
+        return None;
+    };
+    Some(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
+/// Turns a `file://` URL from the shell into a path the filesystem accepts,
+/// undoing the percent-escapes and the extra slash Windows URLs carry.
+fn local_path(url: &str) -> String {
+    let bare = url.strip_prefix("file://").unwrap_or(url);
+    let bare = if bare.len() > 3 && bare.starts_with('/') && bare.as_bytes()[2] == b':' {
+        &bare[1..]
+    } else {
+        bare
+    };
+    let bytes = bare.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' && at + 2 < bytes.len() {
+            let high = hex_value(bytes[at + 1]);
+            let low = hex_value(bytes[at + 2]);
+            if let (Some(high), Some(low)) = (high, low) {
+                out.push(high * 16 + low);
+                at += 3;
+                continue;
+            }
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0] as u32;
+        let second = *chunk.get(1).unwrap_or(&0) as u32;
+        let third = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (first << 16) | (second << 8) | third;
+        out.push(TABLE[(triple >> 18) & 63] as char);
+        out.push(TABLE[(triple >> 12) & 63] as char);
+        let tail = if chunk.len() > 1 { TABLE[(triple >> 6) & 63] as char } else { '=' };
+        out.push(tail);
+        let last = if chunk.len() > 2 { TABLE[triple & 63] as char } else { '=' };
+        out.push(last);
+    }
+    out
 }
 
 /// Intents are the actions the shell asked for. They run here rather than on the
@@ -632,6 +890,26 @@ fn drain_intents(client: &Client, url: &str, snapshot: &Snapshot, store: &Arc<Mu
         payload["action"] = json!(action);
         payload["accountId"] = json!(snapshot.account_id);
         payload["token"] = json!(snapshot.token);
+        if action == "setAvatar" {
+            let path = intent["path"].as_str().unwrap_or("");
+            match avatar_data_url(path) {
+                Some(data_url) => {
+                    payload["dataUrl"] = json!(data_url);
+                }
+                None => {
+                    let refused = (
+                        "chat_bad_avatar".to_owned(),
+                        "That picture could not be read".to_owned(),
+                    );
+                    apply_intent(store, action, &Err(refused));
+                    continue;
+                }
+            }
+            payload
+                .as_object_mut()
+                .expect("intent object")
+                .remove("path");
+        }
         let outcome = call(client, url, &payload);
         apply_intent(store, action, &outcome);
     }
@@ -656,6 +934,45 @@ fn apply_intent(
             guard.search["busy"] = json!(false);
             guard.search["results"] = json!([]);
             guard.search["error"] = json!(message);
+        }
+        ("rename", Ok(reply)) => {
+            let name = reply["name"].as_str().unwrap_or("").to_owned();
+            if !name.is_empty() {
+                let login = guard.self_name.clone();
+                guard.names.insert(login, name.clone());
+                guard.registered_name = name;
+            }
+        }
+        ("setProfile", Ok(reply)) => {
+            if let Some(bio) = reply["bio"].as_str() {
+                guard.bio = bio.to_owned();
+            }
+            if let Some(rows) = reply["stats"].as_object() {
+                guard.stats = rows
+                    .iter()
+                    .map(|(title, seconds)| (title.clone(), seconds.as_u64().unwrap_or(0)))
+                    .collect();
+            }
+        }
+        ("setAvatar", Ok(reply)) => {
+            guard.avatar_rev = reply["rev"].as_u64().unwrap_or(guard.avatar_rev);
+            guard.avatar_path.clear();
+        }
+        ("setAvatar", Err((_, message))) => {
+            guard.avatar_path.clear();
+            guard.error = message.clone();
+        }
+        ("avatar", Ok(reply)) => {
+            let peer = reply["peerId"].as_str().unwrap_or("").to_owned();
+            let rev = reply["rev"].as_u64().unwrap_or(0);
+            if !peer.is_empty() && rev == 0 {
+                guard.avatars.remove(&peer);
+            } else if !peer.is_empty() {
+                guard.avatars.insert(peer, reply.clone());
+            }
+        }
+        ("profile", Ok(reply)) => {
+            guard.profile_view = reply["profile"].clone();
         }
         (_, Err((_, message))) => {
             guard.connected = false;
@@ -737,6 +1054,8 @@ fn poll_relay(client: &Client, url: &str, snapshot: &Snapshot) -> Result<Value, 
         "kind": snapshot.activity["kind"].as_str().unwrap_or("idle"),
         "title": snapshot.activity["title"].as_str().unwrap_or(""),
         "queuePosition": snapshot.activity["queuePosition"].as_u64().unwrap_or(0),
+        "name": snapshot.registered_name,
+        "avatarRev": snapshot.avatar_rev,
     });
     let payload = json!({
         "action": "poll",
@@ -747,7 +1066,7 @@ fn poll_relay(client: &Client, url: &str, snapshot: &Snapshot) -> Result<Value, 
     call(client, url, &payload)
 }
 
-fn apply_poll(store: &Arc<Mutex<Store>>, reply: &Value) -> Vec<String> {
+fn apply_poll(store: &Arc<Mutex<Store>>, reply: &Value) -> (Vec<String>, Vec<String>) {
     let remote_friends = reply["friends"].as_array().cloned().unwrap_or_default();
     let remote_pending = reply["pending"].as_array().cloned().unwrap_or_default();
     let inbox = reply["inbox"].as_array().cloned().unwrap_or_default();
@@ -756,10 +1075,32 @@ fn apply_poll(store: &Arc<Mutex<Store>>, reply: &Value) -> Vec<String> {
     guard.friends = friends;
     guard.pending = remote_pending;
     let acknowledged = accept_inbox(&mut guard, &inbox);
+    guard.avatar_rev = reply["account"]["avatarRev"]
+        .as_u64()
+        .unwrap_or(guard.avatar_rev);
+    let mut avatar_jobs = Vec::new();
+    for row in remote_friends.iter() {
+        let peer = row["id"].as_str().unwrap_or("").to_owned();
+        let rev = row["presence"]["avatarRev"].as_u64().unwrap_or(0);
+        if peer.is_empty() || rev == 0 {
+            continue;
+        }
+        let known = guard
+            .avatars
+            .get(&peer)
+            .and_then(|row| row["rev"].as_u64());
+        if known != Some(rev) && avatar_jobs.len() < 2 {
+            avatar_jobs.push(peer);
+        }
+    }
+    let mine = reply["account"]["id"].as_str().unwrap_or("").to_owned();
+    if guard.avatar_rev > 0 && !mine.is_empty() && !guard.avatars.contains_key(&mine) {
+        avatar_jobs.push(mine);
+    }
     guard.connected = true;
     guard.error = String::new();
     guard.mark_dirty();
-    acknowledged
+    (acknowledged, avatar_jobs)
 }
 
 fn ack_relay(client: &Client, url: &str, snapshot: &Snapshot, ids: &[String]) {
@@ -894,6 +1235,12 @@ fn visible_signature(store: &Store) -> String {
     for entry in &store.pending {
         parts.push(format!("pending={entry}"));
     }
+    parts.push(format!("bio={}", store.bio));
+    parts.push(format!("avatar={}", store.avatar_rev));
+    for (peer, row) in &store.avatars {
+        parts.push(format!("face={peer}:{}", row["rev"]));
+    }
+    parts.push(format!("profile={}", store.profile_view));
     for (peer, messages) in &store.threads {
         if store.friend_index(peer).is_none() {
             continue;
@@ -960,6 +1307,8 @@ fn tick(client: &Client, store: &Arc<Mutex<Store>>, path: &Path) -> String {
             token: guard.token.clone(),
             self_name: guard.self_name.clone(),
             registered_name: guard.registered_name.clone(),
+            chat_name: guard.chat_name_for(&guard.self_name),
+            avatar_rev: guard.avatar_rev,
             activity: guard.activity.clone(),
         }
     };
@@ -975,14 +1324,20 @@ fn tick(client: &Client, store: &Arc<Mutex<Store>>, path: &Path) -> String {
         return settle(store, path);
     }
     let url = endpoint(&snapshot.server_url);
-    let unnamed = snapshot.registered_name != snapshot.self_name;
+    let desired = if snapshot.chat_name.is_empty() {
+        snapshot.self_name.clone()
+    } else {
+        snapshot.chat_name.clone()
+    };
+    let unnamed = snapshot.registered_name != desired;
     if snapshot.account_id.is_empty() || snapshot.token.is_empty() || unnamed {
         match register(client, &url, &snapshot) {
             Ok((account_id, token, name)) => {
                 let mut guard = store.lock().expect("chat store poisoned");
                 let saved = (account_id.clone(), token.clone());
                 let login = snapshot.self_name.clone();
-                guard.credentials.insert(login, saved);
+                guard.credentials.insert(login.clone(), saved);
+                guard.names.insert(login, name.clone());
                 guard.account_id = account_id.clone();
                 guard.token = token.clone();
                 guard.registered_name = name.clone();
@@ -1000,12 +1355,23 @@ fn tick(client: &Client, store: &Arc<Mutex<Store>>, path: &Path) -> String {
     flush_messages(client, &url, &snapshot, store);
     match poll_relay(client, &url, &snapshot) {
         Ok(reply) => {
-            let acknowledged = apply_poll(store, &reply);
+            let (acknowledged, avatar_jobs) = apply_poll(store, &reply);
             // The mail is written to this profile before the relay is told it may
             // forget it, so a crash between the two costs a duplicate, not a
             // message. Acking first would have made the relay the only copy.
             let signature = settle(store, path);
             ack_relay(client, &url, &snapshot, &acknowledged);
+            push_pending_avatar(client, &url, &snapshot, store);
+            for peer in avatar_jobs {
+                let payload = json!({
+                    "action": "avatar",
+                    "accountId": snapshot.account_id,
+                    "token": snapshot.token,
+                    "peerId": peer,
+                });
+                let outcome = call(client, &url, &payload);
+                apply_intent(store, "avatar", &outcome);
+            }
             signature
         }
         Err((code, message)) => {
@@ -1204,5 +1570,60 @@ mod tests {
         assert!(adopt_login_credentials(&mut store));
         assert_eq!(store.account_id, "");
         assert_eq!(store.registered_name, "");
+    }
+
+    #[test]
+    fn base64_matches_the_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(
+            base64_encode(b"any carnal pleasure."),
+            "YW55IGNhcm5hbCBwbGVhc3VyZS4="
+        );
+    }
+
+    #[test]
+    fn file_urls_become_local_paths() {
+        assert_eq!(
+            local_path("file:///home/user/face.png"),
+            "/home/user/face.png"
+        );
+        assert_eq!(
+            local_path("file:///C:/Users/me/face.png"),
+            "C:/Users/me/face.png"
+        );
+        assert_eq!(
+            local_path("file:///C:/my%20docs/a%20b.jpg"),
+            "C:/my docs/a b.jpg"
+        );
+        assert_eq!(local_path("/tmp/plain.png"), "/tmp/plain.png");
+    }
+
+    #[test]
+    fn streaming_presence_accumulates_playtime() {
+        let store = Arc::new(Mutex::new(Store::default()));
+        let (events, _inbox) = mpsc::channel();
+        let service = ChatService {
+            store: Arc::clone(&store),
+            path: std::path::PathBuf::from("/tmp/unused-chat.json"),
+            events,
+            stopped: Arc::new(AtomicBool::new(true)),
+            wake: Arc::new(AtomicBool::new(false)),
+        };
+        fn streaming(ms: u64) -> Value {
+            json!({
+                "kind": "streaming",
+                "title": "Astroneer",
+                "queuePosition": 0,
+                "tsMs": ms
+            })
+        }
+        service.presence(&streaming(1_000_000));
+        service.presence(&streaming(1_030_000));
+        service.presence(&streaming(1_060_000));
+        let guard = store.lock().expect("chat store poisoned");
+        assert_eq!(guard.stats.get("Astroneer"), Some(&60));
     }
 }

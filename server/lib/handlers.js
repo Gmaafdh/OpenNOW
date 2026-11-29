@@ -6,6 +6,7 @@
 //   opennow:chat:acct:<id>  {id, name, token, friends[], pending[], inbox[]}
 //   opennow:chat:pres:<id>  {status, kind, title, queuePosition, tsMs}  (45s)
 //   opennow:chat:index      {entries:[{n, d, i}]}   search index by name
+//   opennow:chat:avatar:<id> {rev, dataUrl}          profile picture
 //
 // Message history is NOT kept here. The inbox only holds mail nobody has
 // collected yet; both clients keep their own transcript on their own PC and
@@ -27,6 +28,11 @@ const SEARCH_LIMIT = 20;
 const MAX_TEXT_CHARS = 2000;
 const MAX_NAME_CHARS = 48;
 const PRESENCE_JOIN_CAP = 200;
+const MAX_BIO_CHARS = 240;
+const MAX_AVATAR_CHARS = 260000;
+const MAX_STATS_TITLES = 40;
+
+const AVATAR = (id) => `opennow:chat:avatar:${id}`;
 
 export class ChatError extends Error {
   constructor(status, code, message) {
@@ -76,7 +82,33 @@ export function cleanText(value) {
 }
 
 function blankAccount(id, name) {
-  return { id, name, token: issueToken(id), createdAtMs: Date.now(), friends: [], pending: [], inbox: [] };
+  return {
+    id,
+    name,
+    token: issueToken(id),
+    createdAtMs: Date.now(),
+    bio: "",
+    stats: {},
+    avatarRev: 0,
+    friends: [],
+    pending: [],
+    inbox: [],
+  };
+}
+
+// Playtime stats arrive from whichever device the person played on, so they
+// are merged by title instead of replacing each other.
+function cleanStats(value) {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const out = {};
+  for (const [title, seconds] of Object.entries(source)) {
+    const key = String(title || "").slice(0, 120);
+    const amount = Number(seconds);
+    if (key === "" || !Number.isFinite(amount) || amount < 0) continue;
+    out[key] = Math.round(amount);
+    if (Object.keys(out).length >= MAX_STATS_TITLES) break;
+  }
+  return out;
 }
 
 function rows(value) {
@@ -93,13 +125,16 @@ function dropRow(list, id) {
 
 async function presenceOf(id) {
   const presence = await kvGet(PRESENCE(id));
-  if (!presence) return { online: false, kind: "offline", title: "", queuePosition: 0, tsMs: 0 };
+  if (!presence) {
+    return { online: false, kind: "offline", title: "", queuePosition: 0, tsMs: 0, avatarRev: 0 };
+  }
   return {
     online: true,
     kind: String(presence.kind || "idle"),
     title: String(presence.title || ""),
     queuePosition: Number(presence.queuePosition || 0),
     tsMs: Number(presence.tsMs || 0),
+    avatarRev: Number(presence.avatarRev || 0),
   };
 }
 
@@ -145,6 +180,14 @@ async function register(body) {
     }
   }
   if (!account) {
+    // Usernames are unique per relay: a brand-new install may not claim a
+    // name somebody else already holds. The client retries with a suffix.
+    const index = (await kvGet(INDEX)) || { entries: [] };
+    const lower = name.toLowerCase();
+    const taken = rows(index.entries).some((entry) => String(entry.n || "") === lower);
+    if (taken) {
+      throw new ChatError(409, "chat_name_taken", "Somebody on this relay already uses that name");
+    }
     account = blankAccount(requestedId || randomId(), name);
   } else if (account.name !== name) {
     account.name = name;
@@ -152,6 +195,84 @@ async function register(body) {
   await kvSet(ACCOUNT(account.id), account);
   await indexAccount(account);
   return ok({ accountId: account.id, token: account.token, name: account.name, store: backendName() });
+}
+
+async function rename(body) {
+  const account = await authorize(body);
+  const name = cleanName(body.name);
+  if (!name) throw new ChatError(400, "chat_bad_name", "A display name is required");
+  const index = (await kvGet(INDEX)) || { entries: [] };
+  const lower = name.toLowerCase();
+  const taken = rows(index.entries).some(
+    (entry) => String(entry.n || "") === lower && String(entry.i) !== String(account.id),
+  );
+  if (taken) throw new ChatError(409, "chat_name_taken", "Somebody on this relay already uses that name");
+  account.name = name;
+  await kvSet(ACCOUNT(account.id), account);
+  await indexAccount(account);
+  return ok({ name });
+}
+
+async function setProfile(body) {
+  const account = await authorize(body);
+  if (body.bio !== undefined) account.bio = String(body.bio || "").slice(0, MAX_BIO_CHARS);
+  if (body.stats !== undefined) account.stats = cleanStats(body.stats);
+  await kvSet(ACCOUNT(account.id), account);
+  return ok({ bio: String(account.bio || ""), stats: account.stats || {} });
+}
+
+async function setAvatar(body) {
+  const account = await authorize(body);
+  const dataUrl = String(body.dataUrl || "");
+  const rev = Number(account.avatarRev || 0) + 1;
+  if (dataUrl === "") {
+    await kvDel(AVATAR(account.id));
+  } else {
+    if (dataUrl.indexOf("data:image/") !== 0) {
+      throw new ChatError(400, "chat_bad_avatar", "Profile pictures must be PNG or JPEG images");
+    }
+    if (dataUrl.length > MAX_AVATAR_CHARS) {
+      throw new ChatError(400, "chat_bad_avatar", "That picture is too large for the relay");
+    }
+    await kvSet(AVATAR(account.id), { rev, dataUrl });
+  }
+  account.avatarRev = rev;
+  await kvSet(ACCOUNT(account.id), account);
+  return ok({ rev });
+}
+
+async function avatar(body) {
+  const account = await authorize(body);
+  const peerId = String(body.peerId || "") || String(account.id);
+  const row = await kvGet(AVATAR(peerId));
+  return ok({
+    peerId,
+    rev: Number(row && row.rev || 0),
+    dataUrl: String(row && row.dataUrl || ""),
+  });
+}
+
+async function profile(body) {
+  const account = await authorize(body);
+  const peerId = String(body.peerId || "") || String(account.id);
+  const target = peerId === String(account.id) ? account : await kvGet(ACCOUNT(peerId));
+  if (!target) throw new ChatError(404, "chat_unknown_account", "That OpenNOW account is unknown here");
+  const friends = rows(target.friends).slice(0, 40).map((row) => ({
+    id: String(row.id),
+    name: String(row.name || "OpenNOW player"),
+  }));
+  return ok({
+    profile: {
+      id: String(target.id),
+      name: String(target.name || "OpenNOW player"),
+      bio: String(target.bio || ""),
+      stats: target.stats && typeof target.stats === "object" ? target.stats : {},
+      avatarRev: Number(target.avatarRev || 0),
+      createdAtMs: Number(target.createdAtMs || 0),
+      friends,
+      presence: await presenceOf(peerId),
+    },
+  });
 }
 
 async function search(body) {
@@ -275,6 +396,7 @@ async function poll(body) {
         kind: String(presence.kind || "idle"),
         title: String(presence.title || "").slice(0, 120),
         queuePosition: Number(presence.queuePosition || 0),
+        avatarRev: Number(presence.avatarRev || 0),
         tsMs: Date.now(),
       },
       PRESENCE_TTL_SECONDS,
@@ -283,7 +405,13 @@ async function poll(body) {
     await kvDel(PRESENCE(account.id));
   }
   return ok({
-    account: { id: account.id, name: account.name },
+    account: {
+      id: account.id,
+      name: account.name,
+      bio: String(account.bio || ""),
+      stats: account.stats && typeof account.stats === "object" ? account.stats : {},
+      avatarRev: Number(account.avatarRev || 0),
+    },
     inbox: account.inbox,
     friends: await withPresence(account.friends),
     pending: await withPresence(account.pending),
@@ -322,6 +450,16 @@ export async function handle(body) {
         return ok({ store: backendName(), time: Date.now() });
       case "register":
         return await register(body);
+      case "rename":
+        return await rename(body);
+      case "setProfile":
+        return await setProfile(body);
+      case "setAvatar":
+        return await setAvatar(body);
+      case "avatar":
+        return await avatar(body);
+      case "profile":
+        return await profile(body);
       case "search":
         return await search(body);
       case "request":
@@ -351,4 +489,7 @@ export const limits = {
   MAX_TEXT_CHARS,
   MAX_NAME_CHARS,
   SEARCH_LIMIT,
+  MAX_BIO_CHARS,
+  MAX_AVATAR_CHARS,
+  MAX_STATS_TITLES,
 };

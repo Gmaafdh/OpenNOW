@@ -280,6 +280,7 @@ qt_add_qml_module(opennow-qt
         qml/desktop/components/DesktopBackdrop.qml
         qml/desktop/components/DesktopBrandLockup.qml
         qml/desktop/components/DesktopButton.qml
+        qml/desktop/components/DesktopChatAvatar.qml
         qml/desktop/components/DesktopGameModal.qml
         qml/desktop/components/DesktopGameDlss.qml
         qml/desktop/components/DesktopGameDlssChips.qml
@@ -297,6 +298,7 @@ qt_add_qml_module(opennow-qt
         qml/desktop/friends/DesktopFriendsScreen.qml
         qml/desktop/home/DesktopHomePoster.qml
         qml/desktop/home/DesktopHomeScreen.qml
+        qml/desktop/home/DesktopHomeFriendsRail.qml
         qml/desktop/home/DesktopHomeShowcase.qml
         qml/desktop/library/DesktopLibraryScreen.qml
         qml/desktop/library/DesktopLibraryCard.qml
@@ -353,6 +355,7 @@ qt_add_qml_module(opennow-qt
         qml/desktop/shell/DesktopApp.qml
         qml/desktop/shell/DesktopChatToast.qml
         qml/desktop/shell/DesktopChatPanel.qml
+        qml/desktop/profile/DesktopProfileScreen.qml
         qml/desktop/shell/DesktopAccountSwitcher.qml
         qml/desktop/shell/DesktopCommandPalette.qml
         qml/desktop/shell/DesktopShell.qml

@@ -335,3 +335,79 @@ test("a storage backend that hangs yields chat_store before the invocation dies"
     }
   }
 });
+
+test("renaming overwrites the name everywhere and refuses duplicates", async () => {
+  const asha = await register("Asha");
+  const bruno = await register("Bruno");
+  const renamed = await call({ action: "rename", name: "ash", accountId: asha.accountId, token: asha.token });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.equal(renamed.body.name, "ash");
+  const found = await call({ action: "search", query: "ash", accountId: bruno.accountId, token: bruno.token });
+  assert.equal(found.body.results[0].name, "ash");
+  const taken = await call({ action: "rename", name: "ASH", accountId: bruno.accountId, token: bruno.token });
+  assert.equal(taken.status, 409);
+  assert.equal(taken.body.error.code, "chat_name_taken");
+  const fresh = await call({ action: "register", name: "ash" });
+  assert.equal(fresh.status, 409);
+  assert.equal(fresh.body.error.code, "chat_name_taken");
+});
+
+test("bios and playtime stats ride on the account and merge by title", async () => {
+  const asha = await register("Asha");
+  const set = await call({
+    action: "setProfile",
+    bio: "Speedrunner, couch co-op enthusiast.".repeat(4),
+    stats: { Astroneer: 3600, "Final Fantasy VIII": 7200, nope: -5 },
+    accountId: asha.accountId,
+    token: asha.token,
+  });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.ok(set.body.bio.length <= 240);
+  assert.equal(set.body.stats.Astroneer, 3600);
+  assert.equal(set.body.stats.nope, undefined);
+  const poll = await call({ action: "poll", accountId: asha.accountId, token: asha.token });
+  assert.equal(poll.body.account.bio, set.body.bio);
+  assert.equal(poll.body.account.stats["Final Fantasy VIII"], 7200);
+});
+
+test("profile pictures live in their own key and travel by revision", async () => {
+  const asha = await register("Asha");
+  const bruno = await register("Bruno");
+  const picture = "data:image/png;base64," + "A".repeat(64);
+  const set = await call({ action: "setAvatar", dataUrl: picture, accountId: asha.accountId, token: asha.token });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.equal(set.body.rev, 1);
+  const fetched = await call({ action: "avatar", peerId: asha.accountId, accountId: bruno.accountId, token: bruno.token });
+  assert.equal(fetched.body.rev, 1);
+  assert.equal(fetched.body.dataUrl, picture);
+  const poll = await call({
+    action: "poll",
+    presence: { kind: "idle", avatarRev: 1 },
+    accountId: asha.accountId,
+    token: asha.token,
+  });
+  assert.equal(poll.body.account.avatarRev, 1);
+  const huge = await call({
+    action: "setAvatar",
+    dataUrl: "data:image/png;base64," + "A".repeat(300000),
+    accountId: asha.accountId,
+    token: asha.token,
+  });
+  assert.equal(huge.status, 400);
+  assert.equal(huge.body.error.code, "chat_bad_avatar");
+});
+
+test("the profile page bundles bio, stats, friends and presence", async () => {
+  const asha = await register("Asha");
+  const bruno = await register("Bruno");
+  await call({ action: "request", peerId: bruno.accountId, accountId: asha.accountId, token: asha.token });
+  await call({ action: "respond", peerId: asha.accountId, accept: true, accountId: bruno.accountId, token: bruno.token });
+  await call({ action: "setProfile", bio: "Hi", stats: { Astroneer: 60 }, accountId: bruno.accountId, token: bruno.token });
+  const view = await call({ action: "profile", peerId: bruno.accountId, accountId: asha.accountId, token: asha.token });
+  assert.equal(view.status, 200, JSON.stringify(view.body));
+  assert.equal(view.body.profile.name, "Bruno");
+  assert.equal(view.body.profile.bio, "Hi");
+  assert.equal(view.body.profile.stats.Astroneer, 60);
+  assert.deepEqual(view.body.profile.friends.map((row) => row.name), ["Asha"]);
+  assert.equal(view.body.profile.presence.online, false);
+});
