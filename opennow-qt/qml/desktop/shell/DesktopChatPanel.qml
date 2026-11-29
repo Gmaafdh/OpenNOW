@@ -29,6 +29,8 @@ FocusScope {
     readonly property var friends: ShellStore.chatFriends
     readonly property var thread: chat.threads && root.peerId !== ""
         ? (chat.threads[root.peerId] || []) : []
+    readonly property string lastMessageId: thread.length > 0
+        ? String(thread[thread.length - 1].id || "") : 
 
     function peer() {
         for (const friend of friends)
@@ -58,10 +60,21 @@ FocusScope {
     onOpenChanged: {
         if (!open)
             return
-        if (root.peerId !== "")
+        if (root.peerId !== "") {
+            // Ctrl+F is meant to be usable mid-game: the cursor is waiting in
+            // the composer, so typing starts without hunting for the box.
             Qt.callLater(() => threadView.positionViewAtEnd())
-        else
+            Qt.callLater(() => composer.forceActiveFocus())
+        } else {
             friendView.forceActiveFocus()
+        }
+    }
+
+    onLastMessageIdChanged: {
+        // A sent or received message always brings the tail into view.
+        if (root.peerId === "")
+            return
+        Qt.callLater(() => threadView.positionViewAtEnd())
     }
 
     Keys.onEscapePressed: root.close()
@@ -180,17 +193,34 @@ FocusScope {
                 width: friendView.width
                 height: DesktopTokens.px(56)
                 radius: 12
-                color: rowArea.containsMouse ? DesktopTokens.raisedStrong : DesktopTokens.raised
+                color: Qt.tint(Theme.shell, rowArea.containsMouse
+                    ? DesktopTokens.raisedStrong : DesktopTokens.raised)
                 border.width: 1
                 border.color: DesktopTokens.seamSoft
 
                 Row {
+                    z: 1
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
                     anchors.leftMargin: DesktopTokens.px(12)
                     anchors.right: parent.right
                     anchors.rightMargin: DesktopTokens.px(12)
                     spacing: 10
+
+                    DesktopChatAvatar {
+                        peerId: String(modelData.id || "")
+                        name: String(modelData.name || "")
+                        width: DesktopTokens.px(32)
+                        height: DesktopTokens.px(32)
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            Accessible.name: qsTr("Open %1's profile").arg(String(modelData.name || ""))
+                            onClicked: ShellStore.openProfile(String(modelData.id || ""))
+                        }
+                    }
 
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
@@ -298,7 +328,16 @@ FocusScope {
             spacing: 6
             model: root.thread
             Accessible.name: qsTr("Conversation")
-            onContentHeightChanged: if (root.peerId !== "") positionViewAtEnd()
+            onContentHeightChanged: {
+                // Height settling (fonts, wrapping) follows only while the
+                // view is already at the tail, so it never fights a reader.
+                if (root.peerId === "")
+                    return
+                const near = threadView.contentY + threadView.height
+                    >= threadView.contentHeight - DesktopTokens.px(96)
+                if (near)
+                    Qt.callLater(() => threadView.positionViewAtEnd())
+            }
             delegate: Item {
                 required property var modelData
                 readonly property bool mine: modelData.mine === true
@@ -315,7 +354,11 @@ FocusScope {
                     width: bubbleColumn.width + DesktopTokens.px(20)
                     height: bubbleColumn.height + DesktopTokens.px(20)
                     radius: 12
-                    color: mine ? DesktopTokens.raisedStrong : DesktopTokens.raised
+                    // The chrome is transparent, so the tints are composited
+                    // over the shell colour here: boxes stay solid while the
+                    // panel around them stays see-through.
+                    color: Qt.tint(Theme.shell,
+                        mine ? DesktopTokens.raisedStrong : DesktopTokens.raised)
                     border.width: 1
                     border.color: DesktopTokens.seamSoft
 
@@ -390,7 +433,7 @@ FocusScope {
                 rightPadding: DesktopTokens.px(12)
                 background: Rectangle {
                     radius: 12
-                    color: DesktopTokens.raised
+                    color: Qt.tint(Theme.shell, DesktopTokens.raised)
                     border.width: composer.activeFocus ? 2 : 1
                     border.color: composer.activeFocus
                         ? DesktopTokens.focus : DesktopTokens.seam

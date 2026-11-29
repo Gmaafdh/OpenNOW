@@ -62,6 +62,14 @@ class ChatPanelSurfaceTest(unittest.TestCase):
         self.assertIn("threadView.width - DesktopTokens.px(44)", PANEL)
         self.assertIn("x: mine ? parent.width - width : 0", PANEL)
 
+    def test_panel_follows_new_messages_and_keeps_boxes_solid(self) -> None:
+        # New mail or a sent message brings the tail into view, and the bubble
+        # tints are composited over the shell so the transparent chrome does
+        # not make the message boxes see-through.
+        self.assertIn("readonly property string lastMessageId", PANEL)
+        self.assertIn("onLastMessageIdChanged", PANEL)
+        self.assertIn("Qt.tint(Theme.shell,", PANEL)
+
     def test_panel_close_only_writes_the_store(self) -> None:
         # `open` is bound by the shell, so a local assignment here would break the
         # binding and Ctrl+F would stop reopening the panel.
