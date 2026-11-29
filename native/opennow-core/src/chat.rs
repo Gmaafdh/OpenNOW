@@ -920,7 +920,8 @@ fn forget_if_rejected(store: &Arc<Mutex<Store>>, code: &str) -> bool {
     guard.account_id.clear();
     guard.token.clear();
     guard.registered_name.clear();
-    guard.credentials.remove(&guard.self_name);
+    let login = guard.self_name.clone();
+    guard.credentials.remove(&login);
     guard.mark_dirty();
     true
 }
