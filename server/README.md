@@ -56,6 +56,7 @@ Variables):
 | `UPSTASH_REDIS_REST_URL` | Upstash REST endpoint. Enables durable storage. |
 | `UPSTASH_REDIS_REST_TOKEN` | Upstash REST token. |
 | `OPENNOW_CHAT_SECRET` | Optional. Signs account tokens deterministically, so a token cannot be guessed and an install cannot claim somebody else's account. |
+| `OPENNOW_CHAT_DEADLINE_MS` | Optional. How long one call may wait on storage before it answers `chat_store` instead of hanging (default 12000). |
 
 With those set, `GET /api/chat?action=ping` reports `"store":"redis"`.
 

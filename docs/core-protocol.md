@@ -554,7 +554,12 @@ Storage and delivery:
 
 - Each profile keeps `chat.json` (`version` 2) with `accountId`, `token`,
   `selfName`, `serverUrl`, `friends`, `pending`, `threads` and `lastIncoming`.
-  Writes go to a temporary file and are renamed into place.
+  Writes go to a temporary file and are renamed into place. `credentials`
+  maps every OpenNOW login seen on this profile to its own relay account,
+  and `accountOwner` names the login the live `accountId` belongs to, so
+  signing in as somebody else swaps identities instead of renaming the
+  previous person's account. Threads of every login stay on disk, but the
+  state only exposes threads whose peer is a friend of the live account.
 - Presence is never persisted: it is a live fact about the other install.
 - Outbound messages are written to the local thread with `delivered: false`
   before the worker posts them, and flipped to `true` only after the relay

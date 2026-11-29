@@ -291,3 +291,47 @@ test("removing a friend clears them on both sides", async () => {
   assert.deepEqual(ashaPoll.body.friends, []);
   assert.deepEqual(brunoPoll.body.friends, []);
 });
+
+test("a storage backend that hangs yields chat_store before the invocation dies", async () => {
+  const saved = {
+    url: process.env.UPSTASH_REDIS_REST_URL,
+    token: process.env.UPSTASH_REDIS_REST_TOKEN,
+    deadline: process.env.OPENNOW_CHAT_DEADLINE_MS,
+    fetch: global.fetch,
+  };
+  process.env.UPSTASH_REDIS_REST_URL = "https://storage.example";
+  process.env.UPSTASH_REDIS_REST_TOKEN = "token";
+  process.env.OPENNOW_CHAT_DEADLINE_MS = "120";
+  global.fetch = () => new Promise(() => {});
+  const responses = [];
+  const res = {
+    status(code) {
+      responses.push(code);
+      return this;
+    },
+    json(body) {
+      responses.push(body);
+      return this;
+    },
+    setHeader() {},
+    end() {},
+  };
+  try {
+    const { default: handler } = await import("../api/chat.js");
+    await handler({ method: "POST", body: { action: "register", name: "Hang" } }, res);
+    assert.equal(responses[0], 504);
+    assert.equal(responses[1].ok, false);
+    assert.equal(responses[1].error.code, "chat_store");
+  } finally {
+    global.fetch = saved.fetch;
+    const restore = {
+      UPSTASH_REDIS_REST_URL: saved.url,
+      UPSTASH_REDIS_REST_TOKEN: saved.token,
+      OPENNOW_CHAT_DEADLINE_MS: saved.deadline,
+    };
+    for (const [key, value] of Object.entries(restore)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

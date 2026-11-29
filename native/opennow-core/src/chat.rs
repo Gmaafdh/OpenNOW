@@ -79,6 +79,10 @@ struct Store {
     token: String,
     self_name: String,
     registered_name: String,
+    /// One relay account per OpenNOW login seen on this profile, so signing
+    /// in as somebody else never renames the previous person's account.
+    credentials: BTreeMap<String, (String, String)>,
+    account_owner: String,
     server_url: String,
     friends: Vec<Value>,
     pending: Vec<Value>,
@@ -145,6 +149,18 @@ impl Store {
                 }
             }
         }
+        if let Some(credentials) = raw["credentials"].as_object() {
+            for (name, entry) in credentials {
+                let account = entry["accountId"].as_str().unwrap_or("");
+                let token = entry["token"].as_str().unwrap_or("");
+                if account.is_empty() || token.is_empty() {
+                    continue;
+                }
+                let saved = (account.to_owned(), token.to_owned());
+                store.credentials.insert(name.clone(), saved);
+            }
+        }
+        store.account_owner = raw["accountOwner"].as_str().unwrap_or("").to_owned();
         store.last_incoming = raw["lastIncoming"].clone();
         store
     }
@@ -167,11 +183,21 @@ impl Store {
             .iter()
             .map(|(peer, messages)| (peer.clone(), Value::Array(messages.clone())))
             .collect::<Map<String, Value>>();
+        let credentials = self
+            .credentials
+            .iter()
+            .map(|(name, saved)| {
+                let entry = json!({"accountId": saved.0, "token": saved.1});
+                (name.clone(), entry)
+            })
+            .collect::<Map<String, Value>>();
         let payload = json!({
             "version": 2,
             "accountId": self.account_id,
             "token": self.token,
             "selfName": self.self_name,
+            "accountOwner": self.account_owner.clone(),
+            "credentials": credentials,
             "serverUrl": self.server_url,
             "friends": friends,
             "pending": self.pending.clone(),
@@ -257,6 +283,7 @@ impl ChatService {
         let threads = store
             .threads
             .iter()
+            .filter(|(peer, _)| store.friend_index(peer).is_some())
             .map(|(peer, messages)| (peer.clone(), Value::Array(messages.clone())))
             .collect::<Map<String, Value>>();
         json!({
@@ -615,6 +642,9 @@ fn apply_intent(
     action: &str,
     outcome: &Result<Value, (String, String)>,
 ) {
+    if let Err((code, _)) = outcome {
+        forget_if_rejected(store, code);
+    }
     let mut guard = store.lock().expect("chat store poisoned");
     match (action, outcome) {
         ("search", Ok(reply)) => {
@@ -676,10 +706,13 @@ fn flush_messages(client: &Client, url: &str, snapshot: &Snapshot, store: &Arc<M
             "messageId": message["id"],
             "tsMs": message["tsMs"],
         });
-        if call(client, url, &payload).is_err() {
-            break;
+        match call(client, url, &payload) {
+            Err((code, _)) => {
+                forget_if_rejected(store, &code);
+                break;
+            }
+            Ok(_) => delivered.push((peer_id.clone(), message["id"].clone())),
         }
-        delivered.push((peer_id.clone(), message["id"].clone()));
     }
     if delivered.is_empty() {
         return;
@@ -862,6 +895,9 @@ fn visible_signature(store: &Store) -> String {
         parts.push(format!("pending={entry}"));
     }
     for (peer, messages) in &store.threads {
+        if store.friend_index(peer).is_none() {
+            continue;
+        }
         let delivered = messages
             .iter()
             .filter(|message| message["delivered"] == json!(true))
@@ -871,9 +907,52 @@ fn visible_signature(store: &Store) -> String {
     parts.join("|")
 }
 
+/// A relay that does not know this account, or refuses its token, is a relay
+/// whose storage started over: a redeploy that lost the database, a switch to a
+/// fresh one, a different project altogether. Keeping the dead credentials
+/// means every later call is refused too, so drop them and let the next tick
+/// register this install again under a new id.
+fn forget_if_rejected(store: &Arc<Mutex<Store>>, code: &str) -> bool {
+    if code != "chat_unknown_account" && code != "chat_forbidden" {
+        return false;
+    }
+    let mut guard = store.lock().expect("chat store poisoned");
+    guard.account_id.clear();
+    guard.token.clear();
+    guard.registered_name.clear();
+    guard.credentials.remove(&guard.self_name);
+    guard.mark_dirty();
+    true
+}
+
+/// A profile can host several OpenNOW logins, and each login is its own
+/// person on the relay. Swapping the live credentials when the signed-in name
+/// changes keeps every person's account, friends, and history separate;
+/// without it, logging in as somebody else renamed the first person's relay
+/// account and the database only ever showed whoever opened the app last.
+fn adopt_login_credentials(guard: &mut Store) -> bool {
+    if guard.account_owner == guard.self_name {
+        return false;
+    }
+    let saved = guard.credentials.get(&guard.self_name).cloned();
+    let (account_id, token) = saved.unwrap_or_default();
+    guard.account_id = account_id;
+    guard.token = token;
+    if guard.account_id.is_empty() {
+        guard.registered_name.clear();
+    } else {
+        guard.registered_name = guard.self_name.clone();
+    }
+    guard.account_owner = guard.self_name.clone();
+    true
+}
+
 fn tick(client: &Client, store: &Arc<Mutex<Store>>, path: &Path) -> String {
     let mut snapshot = {
-        let guard = store.lock().expect("chat store poisoned");
+        let mut guard = store.lock().expect("chat store poisoned");
+        if adopt_login_credentials(&mut guard) {
+            guard.mark_dirty();
+        }
         Snapshot {
             server_url: guard.server_url.clone(),
             account_id: guard.account_id.clone(),
@@ -900,6 +979,9 @@ fn tick(client: &Client, store: &Arc<Mutex<Store>>, path: &Path) -> String {
         match register(client, &url, &snapshot) {
             Ok((account_id, token, name)) => {
                 let mut guard = store.lock().expect("chat store poisoned");
+                let saved = (account_id.clone(), token.clone());
+                let login = snapshot.self_name.clone();
+                guard.credentials.insert(login, saved);
                 guard.account_id = account_id.clone();
                 guard.token = token.clone();
                 guard.registered_name = name.clone();
@@ -925,7 +1007,10 @@ fn tick(client: &Client, store: &Arc<Mutex<Store>>, path: &Path) -> String {
             ack_relay(client, &url, &snapshot, &acknowledged);
             signature
         }
-        Err((_, message)) => fail(store, path, &message),
+        Err((code, message)) => {
+            forget_if_rejected(store, &code);
+            fail(store, path, &message)
+        }
     }
 }
 
@@ -1070,5 +1155,53 @@ mod tests {
         assert_eq!(short, Some("chat_query_short".to_owned()));
         drop(service);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_rejected_account_is_forgotten_so_the_next_tick_registers() {
+        let store = Arc::new(Mutex::new(Store::default()));
+        {
+            let mut guard = store.lock().expect("chat store poisoned");
+            guard.account_id = "acct-1".to_owned();
+            guard.token = "token-1".to_owned();
+            guard.registered_name = "Tester".to_owned();
+        }
+        assert!(forget_if_rejected(&store, "chat_unknown_account"));
+        {
+            let guard = store.lock().expect("chat store poisoned");
+            assert_eq!(guard.account_id, "");
+            assert_eq!(guard.token, "");
+            assert_eq!(guard.registered_name, "");
+        }
+        assert!(!forget_if_rejected(&store, "chat_offline"));
+        let guard = store.lock().expect("chat store poisoned");
+        assert_eq!(guard.account_id, "");
+    }
+
+    #[test]
+    fn each_opennow_login_keeps_its_own_relay_account() {
+        let mut store = Store::default();
+        store.credentials.insert(
+            "jason.gandhi.ji".to_owned(),
+            ("acct-j".to_owned(), "token-j".to_owned()),
+        );
+        store.credentials.insert(
+            "official.mridul.pro".to_owned(),
+            ("acct-m".to_owned(), "token-m".to_owned()),
+        );
+        store.self_name = "jason.gandhi.ji".to_owned();
+        store.account_owner = "official.mridul.pro".to_owned();
+        store.account_id = "acct-m".to_owned();
+        store.token = "token-m".to_owned();
+        store.registered_name = "official.mridul.pro".to_owned();
+        assert!(adopt_login_credentials(&mut store));
+        assert_eq!(store.account_id, "acct-j");
+        assert_eq!(store.token, "token-j");
+        assert_eq!(store.registered_name, "jason.gandhi.ji");
+        assert!(!adopt_login_credentials(&mut store));
+        store.self_name = "somebody.new".to_owned();
+        assert!(adopt_login_credentials(&mut store));
+        assert_eq!(store.account_id, "");
+        assert_eq!(store.registered_name, "");
     }
 }

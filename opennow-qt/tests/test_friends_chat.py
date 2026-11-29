@@ -259,6 +259,19 @@ class ChatCoreTest(unittest.TestCase):
         self.assertIn("pub fn presence(&self, params: &Value) -> Value", CORE_CHAT)
         self.assertIn('"streaming" | "queued" | "starting" => kind.to_owned(),', CORE_CHAT)
 
+    def test_a_rejected_account_is_forgotten_and_reregistered(self) -> None:
+        # A relay whose storage started over refuses the old account id; keeping
+        # it would mean every later call is refused too.
+        self.assertIn("fn forget_if_rejected(", CORE_CHAT)
+        self.assertIn('code != "chat_unknown_account" && code != "chat_forbidden"', CORE_CHAT)
+
+    def test_each_opennow_login_keeps_its_own_relay_account(self) -> None:
+        # Switching logins on one PC must not rename the first person's relay
+        # account, or the database only shows whoever opened the app last.
+        self.assertIn("fn adopt_login_credentials(", CORE_CHAT)
+        self.assertIn("credentials: BTreeMap<String, (String, String)>", CORE_CHAT)
+        self.assertIn('"accountOwner": self.account_owner.clone()', CORE_CHAT)
+
     def test_core_ships_unit_tests_for_the_relay_client(self) -> None:
         self.assertIn("mod tests {", CORE_CHAT)
         for test in ["fn endpoint_accepts_an_origin_or_the_function_url()",
@@ -313,6 +326,13 @@ class ChatRelayBackendTest(unittest.TestCase):
     def test_relay_searches_by_account_name(self) -> None:
         self.assertIn("chat_query_short", RELAY_HANDLERS)
         self.assertIn('case "search":', RELAY_HANDLERS)
+
+    def test_relay_bounds_a_hanging_storage_backend(self) -> None:
+        # Without a deadline a stalled storage call gets the function killed at
+        # Vercel's own limit, and the client reads that as "server unreachable".
+        self.assertIn("OPENNOW_CHAT_DEADLINE_MS", RELAY_API)
+        self.assertIn("Promise.race([handle(body), deadline])", RELAY_API)
+        self.assertIn("clearTimeout(timer)", RELAY_API)
 
     def test_ci_runs_the_relay_suite(self) -> None:
         self.assertIn("node --test server/tests/chat.test.mjs", WORKFLOW)
