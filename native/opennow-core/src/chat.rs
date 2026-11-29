@@ -627,13 +627,15 @@ impl ChatService {
             "streaming" | "queued" | "starting" => kind.to_owned(),
             _ => "idle".to_owned(),
         };
+        // A caller may bring its own clock (the tests do); live publishes
+        // stamp themselves with the current time.
+        let stamp = params["tsMs"].as_u64().unwrap_or_else(now_ms);
         let activity = json!({
             "kind": cleaned,
             "title": sanitize_name(title),
             "queuePosition": queue_position,
-            "tsMs": now_ms(),
+            "tsMs": stamp,
         });
-        let stamp = activity["tsMs"].as_u64().unwrap_or(0);
         let moved = {
             let mut store = self.store.lock().expect("chat store poisoned");
             let moved = store.activity["kind"] != activity["kind"]
