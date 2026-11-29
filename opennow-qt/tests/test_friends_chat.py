@@ -67,6 +67,7 @@ class ChatPanelSurfaceTest(unittest.TestCase):
         # tints are composited over the shell so the transparent chrome does
         # not make the message boxes see-through.
         self.assertIn("readonly property string lastMessageId", PANEL)
+        self.assertIn('? String(thread[thread.length - 1].id || "") : ""', PANEL)
         self.assertIn("onLastMessageIdChanged", PANEL)
         self.assertIn("Qt.tint(Theme.shell,", PANEL)
 

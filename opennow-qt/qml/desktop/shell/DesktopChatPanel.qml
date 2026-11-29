@@ -30,7 +30,7 @@ FocusScope {
     readonly property var thread: chat.threads && root.peerId !== ""
         ? (chat.threads[root.peerId] || []) : []
     readonly property string lastMessageId: thread.length > 0
-        ? String(thread[thread.length - 1].id || "") : 
+        ? String(thread[thread.length - 1].id || "") : ""
 
     function peer() {
         for (const friend of friends)
