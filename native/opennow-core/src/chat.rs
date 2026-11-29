@@ -869,9 +869,17 @@ fn base64_encode(bytes: &[u8]) -> String {
         let triple = (first << 16) | (second << 8) | third;
         out.push(TABLE[(triple >> 18) & 63] as char);
         out.push(TABLE[(triple >> 12) & 63] as char);
-        let tail = if chunk.len() > 1 { TABLE[(triple >> 6) & 63] as char } else { '=' };
+        let tail = if chunk.len() > 1 {
+            TABLE[(triple >> 6) & 63] as char
+        } else {
+            '='
+        };
         out.push(tail);
-        let last = if chunk.len() > 2 { TABLE[triple & 63] as char } else { '=' };
+        let last = if chunk.len() > 2 {
+            TABLE[triple & 63] as char
+        } else {
+            '='
+        };
         out.push(last);
     }
     out
@@ -1085,10 +1093,7 @@ fn apply_poll(store: &Arc<Mutex<Store>>, reply: &Value) -> (Vec<String>, Vec<Str
         if peer.is_empty() || rev == 0 {
             continue;
         }
-        let known = guard
-            .avatars
-            .get(&peer)
-            .and_then(|row| row["rev"].as_u64());
+        let known = guard.avatars.get(&peer).and_then(|row| row["rev"].as_u64());
         if known != Some(rev) && avatar_jobs.len() < 2 {
             avatar_jobs.push(peer);
         }
