@@ -39,6 +39,7 @@ FocusScope {
         if (value === "library" || value === "game-detail") return qsTr("Library")
         if (value === "store") return qsTr("Store")
         if (value === "friends") return qsTr("Friends")
+        if (value === "profile") return qsTr("Profile")
         if (value.indexOf("settings") === 0 || value === "controllers") return qsTr("Settings")
         return qsTr("Home")
     }
@@ -49,6 +50,7 @@ FocusScope {
             return ShellStore.chatUnread > 0
                 ? qsTr("%1 unread messages").arg(ShellStore.chatUnread)
                 : qsTr("%1 friends").arg((ShellStore.chatState.friends || []).length)
+        if (value === "profile") return qsTr("Bio, playtime and friends")
         if (value.indexOf("settings") === 0 || value === "controllers") return settingsSubtitle
         return ShellStore.catalogTotalCount
             ? qsTr("%1 games").arg(ShellStore.catalogTotalCount)

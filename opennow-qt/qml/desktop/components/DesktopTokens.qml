@@ -63,7 +63,7 @@ QtObject {
     readonly property int microSize: px(10)
     readonly property int tinySize: px(9)
     readonly property int railWidth: px(232)
-    readonly property int railCollapsedWidth: px(72)
+    readonly property int railCollapsedWidth: px(60)
     readonly property int topBarHeight: px(64)
     readonly property int statusBarHeight: px(52)
     readonly property int rowHeight: px(60)

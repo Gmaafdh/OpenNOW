@@ -21,9 +21,13 @@ FocusScope {
     signal createCollectionRequested()
     signal accountSwitcherRequested()
 
-    x: 0
+    // A floating pill instead of a full-height column: it reads as furniture
+    // on the glass, not as a wall eating the page.
+    anchors.left: parent.left
+    anchors.top: parent.top
+    anchors.bottom: parent.bottom
+    anchors.margins: DesktopTokens.px(8)
     width: overlayOpen ? DesktopTokens.railWidth : DesktopTokens.railCollapsedWidth
-    height: parent ? parent.height : 900
     z: overlayOpen ? 40 : 3
 
     function closeOverlay() {
@@ -62,14 +66,36 @@ FocusScope {
     }
 
     Rectangle {
-        anchors.fill: parent
-        color: DesktopTokens.shell
-        Rectangle {
-            anchors.right: parent.right
-            width: 1
-            height: parent.height
-            color: root.overlayOpen ? "#29FFFFFF" : DesktopTokens.seamSoft
+        id: sidebarGlow
+        anchors.fill: sidebarBackdrop
+        anchors.margins: -DesktopTokens.px(16)
+        radius: DesktopTokens.px(40)
+        gradient: RadialGradient {
+            centerX: sidebarGlow.width / 2
+            centerY: sidebarGlow.height * 0.32
+            centerRadius: sidebarGlow.width
+            focalX: sidebarGlow.width / 2
+            focalY: sidebarGlow.height * 0.32
+            focalRadius: sidebarGlow.width * 0.2
+            GradientStop {
+                position: 0
+                color: Qt.rgba(Theme.focus.r, Theme.focus.g, Theme.focus.b, 0.28)
+            }
+            GradientStop {
+                position: 0.55
+                color: Qt.rgba(Theme.violet.r, Theme.violet.g, Theme.violet.b, 0.10)
+            }
+            GradientStop { position: 1; color: "transparent" }
         }
+    }
+
+    Rectangle {
+        id: sidebarBackdrop
+        anchors.fill: parent
+        radius: DesktopTokens.px(22)
+        color: Qt.tint(Theme.shell, DesktopTokens.raised)
+        border.width: 1
+        border.color: DesktopTokens.seam
     }
 
     Rectangle {
