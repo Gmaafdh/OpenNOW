@@ -816,8 +816,7 @@ fn push_pending_avatar(client: &Client, url: &str, snapshot: &Snapshot, store: &
     let Some(data_url) = avatar_data_url(&path) else {
         let mut guard = store.lock().expect("chat store poisoned");
         guard.avatar_path.clear();
-        guard.error = "That picture could not be read - PNG or JPEG under 190 KB"
-            .to_owned();
+        guard.error = "That picture could not be read - PNG or JPEG under 190 KB".to_owned();
         return;
     };
     let payload = json!({
