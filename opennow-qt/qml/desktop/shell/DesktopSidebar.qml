@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Window
 import OpenNOW
 
@@ -68,24 +69,28 @@ FocusScope {
     Rectangle {
         id: sidebarGlow
         anchors.fill: sidebarBackdrop
-        anchors.margins: -DesktopTokens.px(16)
-        radius: DesktopTokens.px(40)
-        gradient: RadialGradient {
-            centerX: sidebarGlow.width / 2
-            centerY: sidebarGlow.height * 0.32
-            centerRadius: sidebarGlow.width
-            focalX: sidebarGlow.width / 2
-            focalY: sidebarGlow.height * 0.32
-            focalRadius: sidebarGlow.width * 0.2
-            GradientStop {
-                position: 0
-                color: Qt.rgba(Theme.focus.r, Theme.focus.g, Theme.focus.b, 0.28)
-            }
-            GradientStop {
-                position: 0.55
-                color: Qt.rgba(Theme.violet.r, Theme.violet.g, Theme.violet.b, 0.10)
-            }
-            GradientStop { position: 1; color: "transparent" }
+        anchors.margins: -DesktopTokens.px(10)
+        radius: DesktopTokens.px(30)
+        color: Qt.rgba(Theme.focus.r, Theme.focus.g, Theme.focus.b, 0.16)
+        layer.enabled: true
+        layer.effect: MultiEffect {
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 24
+        }
+    }
+
+    Rectangle {
+        id: sidebarHalo
+        anchors.fill: sidebarBackdrop
+        anchors.margins: -DesktopTokens.px(22)
+        radius: DesktopTokens.px(42)
+        color: Qt.rgba(Theme.violet.r, Theme.violet.g, Theme.violet.b, 0.07)
+        layer.enabled: true
+        layer.effect: MultiEffect {
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 32
         }
     }
 
