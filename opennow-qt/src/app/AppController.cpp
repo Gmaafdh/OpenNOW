@@ -576,6 +576,7 @@ const QStringList &AppController::routes()
         u"library"_s,
         u"store"_s,
         u"friends"_s,
+        u"profile"_s,
         u"theme-store"_s,
         u"controllers"_s,
         u"settings"_s,

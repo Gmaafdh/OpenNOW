@@ -23,6 +23,7 @@ PROFILE = (QML / "desktop" / "profile" / "DesktopProfileScreen.qml").read_text(e
 PANEL = (QML / "desktop" / "shell" / "DesktopChatPanel.qml").read_text(encoding="utf-8")
 FRIENDS = (QML / "desktop" / "friends" / "DesktopFriendsScreen.qml").read_text(encoding="utf-8")
 CMAKE = (ROOT / "opennow-qt" / "cmake" / "QmlModule.cmake").read_text(encoding="utf-8")
+CONTROLLER = (ROOT / "opennow-qt" / "src" / "app" / "AppController.cpp").read_text(encoding="utf-8")
 DOC = (ROOT / "docs" / "core-protocol.md").read_text(encoding="utf-8")
 LOCALES = json.loads((ROOT / "locales" / "en.json").read_text(encoding="utf-8"))
 
@@ -96,6 +97,12 @@ class ShellSocialSurfaceTest(unittest.TestCase):
         self.assertIn("objectName: \"desktopHomeFriendsRail\"", RAIL)
         self.assertIn("objectName: \"homeFriendsRailList\"", RAIL)
         self.assertIn("railInset", HOME)
+
+    def test_route_is_registered_where_navigation_is_validated(self) -> None:
+        # navigate() refuses anything outside the C++ route list, which is
+        # exactly why the profile page once opened into nothing at all.
+        routes = CONTROLLER.split("const QStringList &AppController::routes()", 1)[1]
+        self.assertIn('u"profile"_s', routes.split("}", 1)[0])
 
     def test_profile_page_and_route_exist(self) -> None:
         self.assertIn('if (value === "profile") return profileComponent', APP)
