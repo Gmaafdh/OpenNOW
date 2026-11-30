@@ -276,6 +276,46 @@ FocusScope {
         z: 125
         onSettingsRequested: AppController.navigate("settings-account")
     }
+    // Off-screen face studio: whatever picture the user picks is rendered at
+    // relay size and grabbed as a PNG data URL, so huge originals, odd
+    // formats and percent-escaped paths can never break the upload.
+    Item {
+        id: faceGrabber
+        objectName: "faceGrabber"
+        x: -10000
+        y: -10000
+        width: 160
+        height: 160
+
+        Image {
+            id: faceGrabSource
+            anchors.fill: parent
+            fillMode: Image.PreserveAspectCrop
+            cache: false
+        }
+
+        function deliver() {
+            faceGrabber.grabToImage(
+                (result) => ShellStore.chatSetAvatarData(String(result.toDataURL())),
+                Qt.size(160, 160))
+        }
+
+        Connections {
+            target: ShellStore
+            function onFaceGrabRequested(url) {
+                faceGrabSource.source = url
+            }
+        }
+
+        Connections {
+            target: faceGrabSource
+            function onStatusChanged() {
+                if (faceGrabSource.status === Image.Ready)
+                    Qt.callLater(faceGrabber.deliver)
+            }
+        }
+    }
+
     DesktopChatPanel {
         anchors.right: parent.right
         anchors.bottom: parent.bottom

@@ -70,7 +70,7 @@ FocusScope {
         objectName: "profileFacePicker"
         title: qsTr("Choose a profile picture")
         nameFilters: [qsTr("Pictures") + " (*.png *.jpg *.jpeg *.gif *.webp)"]
-        onAccepted: ShellStore.chatSetAvatar(String(selectedFile))
+        onAccepted: ShellStore.requestFaceGrab(String(selectedFile))
     }
 
     Flickable {
@@ -222,6 +222,13 @@ FocusScope {
                             cornerRadius: 10
                             onClicked: ShellStore.openChatWith(root.peerId)
                         }
+                        DesktopButton {
+                            objectName: "profileOwnPageButton"
+                            height: DesktopTokens.px(30)
+                            text: qsTr("View your profile")
+                            cornerRadius: 10
+                            onClicked: ShellStore.openProfile("")
+                        }
                     }
                 }
             }
@@ -306,9 +313,7 @@ FocusScope {
                             onClicked: {
                                 const user = ShellStore.authSession && ShellStore.authSession.user
                                     ? ShellStore.authSession.user : ""
-                                const face = ShellStore.customProfileImageFor(user)
-                                if (face !== "")
-                                    ShellStore.chatSetAvatar(face)
+                                ShellStore.requestFaceGrab(ShellStore.customProfileImageFor(user))
                             }
                         }
                     }

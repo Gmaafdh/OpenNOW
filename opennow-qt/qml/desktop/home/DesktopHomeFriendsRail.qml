@@ -57,7 +57,7 @@ FocusScope {
             id: railView
             objectName: "homeFriendsRailList"
             width: parent.width
-            height: parent.height - DesktopTokens.px(64)
+            height: parent.height - DesktopTokens.px(98)
             spacing: 6
             clip: true
             model: root.friends
@@ -146,6 +146,15 @@ FocusScope {
             text: qsTr("Open friends list")
             cornerRadius: 10
             onClicked: AppController.navigate("friends")
+        }
+
+        DesktopButton {
+            objectName: "homeFriendsRailYou"
+            width: parent.width
+            height: DesktopTokens.px(28)
+            text: qsTr("Your profile")
+            cornerRadius: 10
+            onClicked: ShellStore.openProfile("")
         }
     }
 }

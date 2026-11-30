@@ -74,11 +74,22 @@ class ShellSocialSurfaceTest(unittest.TestCase):
         self.assertIn("property Timer chatStatsTimer", STORE)
 
     def test_existing_profile_picture_becomes_the_official_one(self) -> None:
-        # A picture set on any device before the relay existed is uploaded on
-        # chat start, so friends and other devices see the same face.
-        start = STORE.split("function chatStart()", 1)[1].split("function chatConfigure", 1)[0]
-        self.assertIn("customProfileImageFor", start)
-        self.assertIn("chat.setAvatar", start)
+        # A picture set on any device before the relay existed is grabbed at
+        # relay size and uploaded once, the first time a state without a face
+        # arrives; the shell downscales so size and format cannot kill it.
+        self.assertIn("signal faceGrabRequested", STORE)
+        self.assertIn("function chatSetAvatarData", STORE)
+        self.assertIn("requestFaceGrab(face)", STORE)
+        self.assertIn("grabToImage", APP)
+        self.assertIn("pub fn set_avatar_data", CHAT)
+        self.assertIn('"chat.setAvatarData"', MAIN)
+
+    def test_own_profile_is_reachable(self) -> None:
+        # The rename and bio controls live on your own page, so the page must
+        # be openable without knowing anybody else's id.
+        self.assertIn("objectName: \"homeFriendsRailYou\"", RAIL)
+        self.assertIn("objectName: \"profileOwnPageButton\"", PROFILE)
+        self.assertIn('ShellStore.openProfile("")', RAIL)
 
     def test_home_page_grows_a_friends_column(self) -> None:
         self.assertIn("DesktopHomeFriendsRail {", HOME)

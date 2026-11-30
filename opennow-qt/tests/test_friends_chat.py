@@ -227,7 +227,7 @@ class ShellStoreChatTest(unittest.TestCase):
 
     def test_requests_that_were_already_waiting_are_not_announced(self) -> None:
         self.assertIn("property bool chatRequestsSeeded: false", STORE)
-        accepted = STORE[STORE.index("function acceptChatState(state)"):][:1400]
+        accepted = STORE[STORE.index("function acceptChatState(state)"):][:2200]
         self.assertIn("if (chatRequestsSeeded && chatKnownRequests.indexOf(", accepted)
         self.assertIn("chatRequestsSeeded = true", accepted)
 

@@ -26,6 +26,7 @@ const POLL_INTERVAL_MS: u64 = 4_000;
 const WAKE_SLICE_MS: u64 = 200;
 const MAX_TEXT_CHARS: usize = 2_000;
 const MAX_NAME_CHARS: usize = 48;
+const MAX_AVATAR_CHARS: usize = 260_000;
 const HISTORY_CAP: usize = 400;
 const FLUSH_CAP: usize = 12;
 const INTENT_CAP: usize = 8;
@@ -591,6 +592,28 @@ impl ChatService {
         Ok(self.state())
     }
 
+    /// The shell sends an already-downscaled data URL: any picture the user
+    /// picks becomes a small PNG first, so file size and format can never
+    /// silently kill the upload.
+    pub fn set_avatar_data(&self, data_url: &str) -> Result<Value, (String, String)> {
+        let cleaned = data_url.trim().to_owned();
+        if !cleaned.starts_with("data:image/") {
+            return Err((
+                "chat_bad_avatar".to_owned(),
+                "Profile pictures must be PNG or JPEG images".to_owned(),
+            ));
+        }
+        if cleaned.len() > MAX_AVATAR_CHARS {
+            return Err((
+                "chat_bad_avatar".to_owned(),
+                "That picture is too large for the relay".to_owned(),
+            ));
+        }
+        self.require_server()?;
+        self.push_intent(json!({"action": "setAvatar", "dataUrl": cleaned}));
+        Ok(self.state())
+    }
+
     pub fn fetch_avatar(&self, peer_id: &str) -> Result<Value, (String, String)> {
         self.require_server()?;
         self.push_intent(json!({"action": "avatar", "peerId": peer_id}));
@@ -793,6 +816,8 @@ fn push_pending_avatar(client: &Client, url: &str, snapshot: &Snapshot, store: &
     let Some(data_url) = avatar_data_url(&path) else {
         let mut guard = store.lock().expect("chat store poisoned");
         guard.avatar_path.clear();
+        guard.error = "That picture could not be read - PNG or JPEG under 190 KB"
+            .to_owned();
         return;
     };
     let payload = json!({

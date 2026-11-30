@@ -501,6 +501,10 @@ fn dispatch(
             .chat
             .set_avatar(params["path"].as_str().unwrap_or(""))
             .map(|state| (state.clone(), Some(("chat.changed", state)))),
+        "chat.setAvatarData" => core
+            .chat
+            .set_avatar_data(params["dataUrl"].as_str().unwrap_or(""))
+            .map(|state| (state.clone(), Some(("chat.changed", state)))),
         "chat.fetchAvatar" => core
             .chat
             .fetch_avatar(params["peerId"].as_str().unwrap_or(""))

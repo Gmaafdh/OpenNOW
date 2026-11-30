@@ -2519,7 +2519,9 @@
       "s_0297": "No friends on this relay yet.",
       "s_0298": "Just started",
       "s_0299": "%1 h %2 m",
-      "s_0300": "%1 m"
+      "s_0300": "%1 m",
+      "s_0301": "Your profile",
+      "s_0302": "View your profile"
   },
   "qt": {
     "s_3247a036": "16:19 | 08/27",

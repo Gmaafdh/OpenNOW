@@ -4284,6 +4284,10 @@ QtObject {
         ? root.chatState.profile : null
     // Whose profile page is open: empty means your own.
     property string profilePeerId: ""
+    // The shell downscales pictures before they reach the relay; anything
+    // with a face (settings image, file picker) asks for a grab through this.
+    signal faceGrabRequested(string url)
+    property bool faceMigrated: false
 
     property Timer chatStatsTimer: Timer {
         interval: 60000
@@ -4312,12 +4316,6 @@ QtObject {
         chatPresenceKey = ""
         chatPresencePosition = -1
         CoreClient.request("chat.start", {name: chatName()}, 5000)
-        // A picture this device already knows becomes the official one: the
-        // core uploads it once while the relay still has none for the account.
-        const user = authSession && authSession.user ? authSession.user : ""
-        const face = customProfileImageFor(user)
-        if (face !== "")
-            CoreClient.request("chat.setAvatar", {path: face}, 8000)
     }
     function chatConfigure(url) {
         CoreClient.request("chat.configure", {url: String(url || "").trim(), name: chatName()}, 8000)
@@ -4333,6 +4331,14 @@ QtObject {
     }
     function chatSetAvatar(path) {
         CoreClient.request("chat.setAvatar", {path: String(path || "")}, 8000)
+    }
+    function chatSetAvatarData(dataUrl) {
+        CoreClient.request("chat.setAvatarData", {dataUrl: String(dataUrl || "")}, 8000)
+    }
+    function requestFaceGrab(url) {
+        const cleaned = String(url || "").trim()
+        if (cleaned !== "")
+            faceGrabRequested(cleaned)
     }
     function chatFetchAvatar(peerId) {
         CoreClient.request("chat.fetchAvatar", {peerId: String(peerId || "")}, 8000)
@@ -4436,6 +4442,16 @@ QtObject {
         if (!state || typeof state !== "object")
             return
         chatState = state
+        // A picture this device chose before the relay existed becomes the
+        // official face: once, the first time a state arrives without one.
+        if (!faceMigrated && Number(state.avatarRev || 0) === 0) {
+            const user = authSession && authSession.user ? authSession.user : ""
+            const face = customProfileImageFor(user)
+            if (face !== "") {
+                faceMigrated = true
+                requestFaceGrab(face)
+            }
+        }
         const incoming = state.lastIncoming || null
         const stamp = incoming && incoming.tsMs ? Number(incoming.tsMs) : 0
         if (incoming && stamp > chatLastIncomingTs) {
