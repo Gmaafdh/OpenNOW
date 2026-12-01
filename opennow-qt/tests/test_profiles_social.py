@@ -85,6 +85,16 @@ class ShellSocialSurfaceTest(unittest.TestCase):
         self.assertIn("pub fn set_avatar_data", CHAT)
         self.assertIn('"chat.setAvatarData"', MAIN)
 
+    def test_profile_open_cannot_fail_silently(self) -> None:
+        # If the C++ route validator ever refuses again, the shell flips the
+        # content route itself, so a dead button cannot come back.
+        self.assertIn("signal profileOpenRequested", STORE)
+        self.assertIn('root.contentRoute = "profile"', APP)
+
+    def test_own_face_uses_the_account_id(self) -> None:
+        # Your own faces are stored under your account id, not under "".
+        self.assertIn("chatState.accountId", STORE)
+
     def test_own_profile_is_reachable(self) -> None:
         # The rename and bio controls live on your own page, so the page must
         # be openable without knowing anybody else's id.

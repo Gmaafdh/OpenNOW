@@ -278,6 +278,17 @@ FocusScope {
         z: 125
         onSettingsRequested: AppController.navigate("settings-account")
     }
+    Connections {
+        target: ShellStore
+        function onProfileOpenRequested(peerId) {
+            // The C++ validator owns navigation; if it ever refuses the route
+            // again, the content route is switched directly so the page can
+            // never silently fail to open.
+            if (!AppController.navigate("profile"))
+                root.contentRoute = "profile"
+        }
+    }
+
     // Off-screen face studio: whatever picture the user picks is rendered at
     // relay size and grabbed as a PNG data URL, so huge originals, odd
     // formats and percent-escaped paths can never break the upload.

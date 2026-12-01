@@ -73,12 +73,9 @@ FocusScope {
 
     DesktopHomeFriendsRail {
         id: friendsRail
-        anchors.top: parent.top
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.topMargin: DesktopTokens.px(18)
-        anchors.rightMargin: DesktopTokens.px(18)
-        anchors.bottomMargin: DesktopTokens.px(18)
+        anchors.rightMargin: DesktopTokens.px(16)
+        anchors.verticalCenter: parent.verticalCenter
         visible: ShellStore.chatFriends.length > 0
     }
 

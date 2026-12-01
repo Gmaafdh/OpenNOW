@@ -1,11 +1,12 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Effects
 import OpenNOW
 
-// The social column on the home page: who is online and what they are doing
-// right now, without opening the Friends tab. A row opens the chat panel; the
-// face opens that person's profile page.
+// The social card on the home page: a compact floating pill with an ambient
+// glow, not a full-height slab. Who is online and what they are doing right
+// now, without opening the Friends tab and without squeezing the page.
 FocusScope {
     id: root
     objectName: "desktopHomeFriendsRail"
@@ -19,18 +20,53 @@ FocusScope {
         return count
     }
 
-    width: DesktopTokens.px(252)
+    width: DesktopTokens.px(236)
+    height: railColumn.implicitHeight + DesktopTokens.px(24)
     Accessible.role: Accessible.Pane
     Accessible.name: qsTr("Friends")
 
     Rectangle {
+        id: railGlow
+        anchors.fill: railBackdrop
+        anchors.margins: -DesktopTokens.px(10)
+        radius: DesktopTokens.px(30)
+        color: Qt.rgba(Theme.focus.r, Theme.focus.g, Theme.focus.b, 0.14)
+        layer.enabled: true
+        layer.effect: MultiEffect {
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 24
+        }
+    }
+
+    Rectangle {
+        id: railHalo
+        anchors.fill: railBackdrop
+        anchors.margins: -DesktopTokens.px(20)
+        radius: DesktopTokens.px(40)
+        color: Qt.rgba(Theme.violet.r, Theme.violet.g, Theme.violet.b, 0.06)
+        layer.enabled: true
+        layer.effect: MultiEffect {
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 32
+        }
+    }
+
+    Rectangle {
+        id: railBackdrop
         anchors.fill: parent
-        radius: 16
+        radius: DesktopTokens.px(20)
         color: Qt.tint(Theme.shell, DesktopTokens.raised)
+        border.width: 1
+        border.color: DesktopTokens.seam
     }
 
     Column {
-        anchors.fill: parent
+        id: railColumn
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
         anchors.margins: DesktopTokens.px(12)
         spacing: 10
 
@@ -57,16 +93,17 @@ FocusScope {
             id: railView
             objectName: "homeFriendsRailList"
             width: parent.width
-            height: parent.height - DesktopTokens.px(98)
+            height: Math.min(contentHeight, DesktopTokens.px(320))
             spacing: 6
             clip: true
+            interactive: contentHeight > height
             model: root.friends
             Accessible.name: qsTr("Friends and what they are doing")
 
             delegate: Item {
                 required property var modelData
                 width: railView.width
-                height: DesktopTokens.px(56)
+                height: DesktopTokens.px(52)
                 opacity: 0
                 Behavior on opacity { NumberAnimation { duration: 260 } }
                 Component.onCompleted: opacity = 1
@@ -92,8 +129,8 @@ FocusScope {
                     DesktopChatAvatar {
                         peerId: String(modelData.id || "")
                         name: String(modelData.name || "")
-                        width: DesktopTokens.px(36)
-                        height: DesktopTokens.px(36)
+                        width: DesktopTokens.px(34)
+                        height: DesktopTokens.px(34)
                         anchors.verticalCenter: parent.verticalCenter
 
                         MouseArea {
@@ -105,7 +142,7 @@ FocusScope {
                     }
 
                     Column {
-                        width: parent.width - DesktopTokens.px(46)
+                        width: parent.width - DesktopTokens.px(44)
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
 
@@ -114,7 +151,7 @@ FocusScope {
                             text: String(modelData.name || qsTr("OpenNOW player"))
                             color: DesktopTokens.textHigh
                             font.family: DesktopTokens.bodyFont
-                            font.pixelSize: DesktopTokens.px(13)
+                            font.pixelSize: DesktopTokens.px(12)
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
                         }
@@ -123,7 +160,7 @@ FocusScope {
                             text: ShellStore.chatStatusLabel(modelData)
                             color: DesktopTokens.textMuted
                             font.family: DesktopTokens.bodyFont
-                            font.pixelSize: DesktopTokens.px(11)
+                            font.pixelSize: DesktopTokens.px(10)
                             elide: Text.ElideRight
                         }
                     }
@@ -142,7 +179,7 @@ FocusScope {
         DesktopButton {
             objectName: "homeFriendsRailAll"
             width: parent.width
-            height: DesktopTokens.px(28)
+            height: DesktopTokens.px(26)
             text: qsTr("Open friends list")
             cornerRadius: 10
             onClicked: AppController.navigate("friends")
@@ -151,7 +188,7 @@ FocusScope {
         DesktopButton {
             objectName: "homeFriendsRailYou"
             width: parent.width
-            height: DesktopTokens.px(28)
+            height: DesktopTokens.px(26)
             text: qsTr("Your profile")
             cornerRadius: 10
             onClicked: ShellStore.openProfile("")

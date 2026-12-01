@@ -4287,7 +4287,29 @@ QtObject {
     // The shell downscales pictures before they reach the relay; anything
     // with a face (settings image, file picker) asks for a grab through this.
     signal faceGrabRequested(string url)
+    signal profileOpenRequested(string peerId)
     property bool faceMigrated: false
+    property bool faceFallbackUsed: false
+
+    // If the grab pipeline never delivers a face, push the raw file once as
+    // a fallback so a quiet failure can never leave somebody faceless.
+    property Timer faceFallbackTimer: Timer {
+        interval: 20000
+        repeat: false
+        onTriggered: {
+            if (faceFallbackUsed)
+                return
+            const state = chatState
+            if (!state || Number(state.avatarRev || 0) !== 0)
+                return
+            const user = authSession && authSession.user ? authSession.user : ""
+            const face = customProfileImageFor(user)
+            if (face === "")
+                return
+            faceFallbackUsed = true
+            chatSetAvatar(face)
+        }
+    }
 
     property Timer chatStatsTimer: Timer {
         interval: 60000
@@ -4347,7 +4369,11 @@ QtObject {
         CoreClient.request("chat.fetchProfile", {peerId: String(peerId || "")}, 8000)
     }
     function chatAvatarSource(peerId) {
-        const row = chatAvatars[String(peerId || "")]
+        // An empty peer id means "you": your faces live under your account id.
+        const key = String(peerId || "") === ""
+            ? String((chatState && chatState.accountId) || "")
+            : String(peerId)
+        const row = chatAvatars[key]
         return row && row.dataUrl ? String(row.dataUrl) : ""
     }
     function chatTopStats(stats, limit) {
@@ -4370,7 +4396,7 @@ QtObject {
     }
     function openProfile(peerId) {
         profilePeerId = String(peerId || "")
-        AppController.navigate("profile")
+        profileOpenRequested(String(peerId || ""))
     }
     function chatSearch(query) {
         CoreClient.request("chat.search", {query: String(query || "").trim()}, 8000)
@@ -4450,6 +4476,7 @@ QtObject {
             if (face !== "") {
                 faceMigrated = true
                 requestFaceGrab(face)
+                faceFallbackTimer.restart()
             }
         }
         const incoming = state.lastIncoming || null
