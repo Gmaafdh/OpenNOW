@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Effects
 import QtQuick.Window
 import OpenNOW
 
@@ -22,13 +21,9 @@ FocusScope {
     signal createCollectionRequested()
     signal accountSwitcherRequested()
 
-    // A floating pill instead of a full-height column: it reads as furniture
-    // on the glass, not as a wall eating the page.
-    anchors.left: parent.left
-    anchors.top: parent.top
-    anchors.bottom: parent.bottom
-    anchors.margins: DesktopTokens.px(8)
+    x: 0
     width: overlayOpen ? DesktopTokens.railWidth : DesktopTokens.railCollapsedWidth
+    height: parent ? parent.height : 900
     z: overlayOpen ? 40 : 3
 
     function closeOverlay() {
@@ -67,40 +62,14 @@ FocusScope {
     }
 
     Rectangle {
-        id: sidebarGlow
-        anchors.fill: sidebarBackdrop
-        anchors.margins: -DesktopTokens.px(10)
-        radius: DesktopTokens.px(30)
-        color: Qt.rgba(Theme.focus.r, Theme.focus.g, Theme.focus.b, 0.16)
-        layer.enabled: true
-        layer.effect: MultiEffect {
-            blurEnabled: true
-            blur: 1.0
-            blurMax: 24
-        }
-    }
-
-    Rectangle {
-        id: sidebarHalo
-        anchors.fill: sidebarBackdrop
-        anchors.margins: -DesktopTokens.px(22)
-        radius: DesktopTokens.px(42)
-        color: Qt.rgba(Theme.violet.r, Theme.violet.g, Theme.violet.b, 0.07)
-        layer.enabled: true
-        layer.effect: MultiEffect {
-            blurEnabled: true
-            blur: 1.0
-            blurMax: 32
-        }
-    }
-
-    Rectangle {
-        id: sidebarBackdrop
         anchors.fill: parent
-        radius: DesktopTokens.px(22)
-        color: Qt.tint(Theme.shell, DesktopTokens.raised)
-        border.width: 1
-        border.color: DesktopTokens.seam
+        color: DesktopTokens.shell
+        Rectangle {
+            anchors.right: parent.right
+            width: 1
+            height: parent.height
+            color: root.overlayOpen ? "#29FFFFFF" : DesktopTokens.seamSoft
+        }
     }
 
     Rectangle {

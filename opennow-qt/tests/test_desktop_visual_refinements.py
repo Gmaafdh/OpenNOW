@@ -29,8 +29,12 @@ class DesktopVisualRefinementContracts(unittest.TestCase):
         self.assertTrue(all("true" not in call for call in pointed))
         self.assertIn("root.focusIndex + delta)), true)", home)
         self.assertIn("root.setSelection(nextZone, nextIndex, true)", home)
-        self.assertIn("onActionPointed: index => root.setSelection(0, index)", home)
-        self.assertIn('selectedAction: root.focusZone === 0 && AppController.inputMode !== "pointer" ? root.focusIndex : -1', home)
+        # The launcher hero pages on its own and never feeds pointer hover
+        # into selection, so hover can still not scroll the page.
+        carousel = qml("desktop/home/DesktopHomeHeroCarousel.qml")
+        self.assertNotIn("onActionPointed", home)
+        self.assertNotIn("setSelection", carousel)
+        self.assertIn("root.focusZone === 0 ? 2 : root.zoneGames(root.focusZone).length", home)
 
     def test_hero_actions_keep_launch_and_details_signals(self) -> None:
         hero = qml("desktop/library/DesktopLibraryHero.qml")

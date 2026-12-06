@@ -18,6 +18,7 @@ STORE = (QML / "state" / "ShellStore.qml").read_text(encoding="utf-8")
 APP = (QML / "desktop" / "shell" / "DesktopApp.qml").read_text(encoding="utf-8")
 HOME = (QML / "desktop" / "home" / "DesktopHomeScreen.qml").read_text(encoding="utf-8")
 RAIL = (QML / "desktop" / "home" / "DesktopHomeFriendsRail.qml").read_text(encoding="utf-8")
+CAROUSEL = (QML / "desktop" / "home" / "DesktopHomeHeroCarousel.qml").read_text(encoding="utf-8")
 AVATAR = (QML / "desktop" / "components" / "DesktopChatAvatar.qml").read_text(encoding="utf-8")
 PROFILE = (QML / "desktop" / "profile" / "DesktopProfileScreen.qml").read_text(encoding="utf-8")
 PANEL = (QML / "desktop" / "shell" / "DesktopChatPanel.qml").read_text(encoding="utf-8")
@@ -102,11 +103,13 @@ class ShellSocialSurfaceTest(unittest.TestCase):
         self.assertIn("objectName: \"profileOwnPageButton\"", PROFILE)
         self.assertIn('ShellStore.openProfile("")', RAIL)
 
-    def test_home_page_grows_a_friends_column(self) -> None:
-        self.assertIn("DesktopHomeFriendsRail {", HOME)
-        self.assertIn("objectName: \"desktopHomeFriendsRail\"", RAIL)
-        self.assertIn("objectName: \"homeFriendsRailList\"", RAIL)
-        self.assertIn("railInset", HOME)
+    def test_home_is_a_launcher_page_without_the_friends_column(self) -> None:
+        # The friends column left the home page; a launcher hero carousel and
+        # a scrolling favourites shelf carry it, over a blurred ambient layer.
+        self.assertNotIn("DesktopHomeFriendsRail {", HOME)
+        self.assertIn('objectName: "homeHeroCarousel"', CAROUSEL)
+        self.assertIn('objectName: "homeFavoritesRow"', HOME)
+        self.assertIn('objectName: "homeAmbientBlur"', HOME)
 
     def test_route_is_registered_where_navigation_is_validated(self) -> None:
         # navigate() refuses anything outside the C++ route list, which is
@@ -129,6 +132,7 @@ class ShellSocialSurfaceTest(unittest.TestCase):
     def test_new_screens_are_registered_with_the_qml_module(self) -> None:
         for entry in ["qml/desktop/components/DesktopChatAvatar.qml",
                       "qml/desktop/home/DesktopHomeFriendsRail.qml",
+                      "qml/desktop/home/DesktopHomeHeroCarousel.qml",
                       "qml/desktop/profile/DesktopProfileScreen.qml"]:
             self.assertIn(entry, CMAKE)
 

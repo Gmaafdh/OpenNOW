@@ -62,22 +62,13 @@ FocusScope {
     readonly property var newGames: root.takeGames(root.games, Math.max(0, root.games.length - 12), 12)
     readonly property bool friendsAvailable: Boolean(ShellStore.socialCapabilities && ShellStore.socialCapabilities.friendsAvailable)
     readonly property int railGap: 14
-    readonly property int railInset: friendsRail.visible ? DesktopTokens.px(268) : 0
-    readonly property int railInnerWidth: Math.max(200, contentFlick.width - 48 - root.railInset)
+    readonly property int railInnerWidth: Math.max(200, contentFlick.width - 48)
     readonly property int homeTileCount: {
         const fit = Math.max(1, Math.floor((root.railInnerWidth + root.railGap) / (132 + root.railGap)))
         return Math.max(1, Math.min(fit, 8))
     }
     readonly property int homeTileWidth: Math.max(112, Math.floor((root.railInnerWidth - root.railGap * (root.homeTileCount - 1)) / root.homeTileCount))
     readonly property int homeTileHeight: Math.round(root.homeTileWidth * 168 / 112) + DesktopTokens.px(46)
-
-    DesktopHomeFriendsRail {
-        id: friendsRail
-        anchors.right: parent.right
-        anchors.rightMargin: DesktopTokens.px(16)
-        anchors.verticalCenter: parent.verticalCenter
-        visible: ShellStore.chatFriends.length > 0
-    }
 
     function takeGames(source, start, limit) {
         const list = source || []
@@ -138,6 +129,8 @@ FocusScope {
         const zoneBottom = root.focusZone === 0 ? zoneTop + heroRow.height : zoneTop + 30 + root.homeTileHeight
         // Explicit keyboard/controller navigation still reveals its target.
         // Unlike the old upper-zone shortcut, this has no unconditional top jump.
+        if (root.focusZone === 2)
+            playingRailList.positionViewAtIndex(root.focusIndex, ListView.Contain)
         if (zoneTop < contentFlick.contentY + 12)
             contentFlick.contentY = Math.max(0, zoneTop - 12)
         else if (zoneBottom > contentFlick.contentY + contentFlick.height - 12)
@@ -214,6 +207,35 @@ FocusScope {
         event.accepted = true
     }
 
+    Item {
+        id: homeAmbient
+        objectName: "homeAmbientBlur"
+        anchors.fill: parent
+        clip: true
+
+        Image {
+            anchors.fill: parent
+            source: heroCarousel.currentArt
+            fillMode: Image.PreserveAspectCrop
+            sourceSize: Qt.size(1280, 720)
+            asynchronous: true
+            cache: true
+            opacity: status === Image.Ready ? 0.5 : 0
+            Behavior on opacity { NumberAnimation { duration: DesktopTokens.revealDuration } }
+            layer.enabled: true
+            layer.effect: MultiEffect {
+                blurEnabled: true
+                blur: 1.0
+                blurMax: 64
+                saturation: -0.2
+            }
+        }
+        Rectangle {
+            anchors.fill: parent
+            color: "#A605070C"
+        }
+    }
+
     Flickable {
         id: contentFlick
         anchors.fill: parent
@@ -230,7 +252,7 @@ FocusScope {
             id: homeColumn
             x: 24
             y: 18
-            width: contentFlick.width - 48 - root.railInset
+            width: contentFlick.width - 48
             spacing: 18
 
             Item {
@@ -238,18 +260,12 @@ FocusScope {
                 width: parent.width
                 height: Math.max(DesktopTokens.px(400), Math.min(DesktopTokens.px(440), Math.round(width * 0.38)))
 
-                DesktopHomeShowcase {
+                DesktopHomeHeroCarousel {
+                    id: heroCarousel
                     anchors.fill: parent
                     games: root.showcaseGames
-                    recentGames: root.sortedRecent
-                    totalGames: root.games.length
-                    favoriteCount: root.favoriteCount
                     active: root.active
-                    selectedAction: root.focusZone === 0 && AppController.inputMode !== "pointer" ? root.focusIndex : -1
-                    onPlayRequested: game => root.playRequested(game)
-                    onDetailsRequested: game => root.openGame(game)
-                    onLibraryRequested: root.routeRequested("library")
-                    onActionPointed: index => root.setSelection(0, index)
+                    nowMs: root.lastPlayedNowMs
                 }
             }
 
@@ -343,32 +359,51 @@ FocusScope {
             Item {
                 id: playingRail
                 width: parent.width
-                height: 30 + root.homeTileHeight
-                Text { text: qsTr("Favourites"); color: "#FFFFFF"; font.family: Theme.displayFont; font.pixelSize: 16; font.weight: Font.Black; font.letterSpacing: -0.2 }
+                height: 44 + root.homeTileHeight
+                Text { text: qsTr("My Favorites"); color: "#FFFFFF"; font.family: Theme.displayFont; font.pixelSize: 16; font.weight: Font.Black; letterSpacing: -0.2 }
                 Text {
                     anchors.right: parent.right; y: 1
-                    text: qsTr("See all  ›")
+                    text: qsTr("SEE ALL")
                     color: seeFriends.hovered ? "#B8FFFFFF" : "#80FFFFFF"
                     font.family: Theme.bodyFont; font.pixelSize: 11; font.weight: Font.Bold
+                    font.capitalization: Font.AllUppercase
+                    font.letterSpacing: 0.8
                     HoverHandler { id: seeFriends; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: root.routeRequested("library") }
                 }
-                Row {
-                    y: 30; width: parent.width; spacing: root.railGap
-                    Repeater {
-                        model: root.takeGames(root.favoriteGames, 0, root.homeTileCount)
-                        DesktopHomePoster {
-                            required property var modelData
-                            required property int index
-                            game: modelData
-                            tileWidth: root.homeTileWidth
-                            tileHeight: root.homeTileHeight
-                            current: root.focusZone === 2 && root.focusIndex === index
-                            onPointed: root.setSelection(2, index)
-                            onActivated: root.openGame(modelData)
-                            onPlayRequested: root.playRequested(modelData)
-                        }
+                ListView {
+                    id: playingRailList
+                    objectName: "homeFavoritesRow"
+                    y: 30
+                    width: parent.width
+                    height: root.homeTileHeight
+                    orientation: ListView.Horizontal
+                    spacing: root.railGap
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.favoriteGames
+                    Accessible.name: qsTr("My Favorites")
+
+                    delegate: DesktopHomePoster {
+                        required property var modelData
+                        required property int index
+                        game: modelData
+                        tileWidth: root.homeTileWidth
+                        tileHeight: root.homeTileHeight
+                        current: root.focusZone === 2 && root.focusIndex === index
+                        onPointed: root.setSelection(2, index)
+                        onActivated: root.openGame(modelData)
+                        onPlayRequested: root.playRequested(modelData)
                     }
+                }
+                Rectangle {
+                    y: 36 + root.homeTileHeight
+                    width: parent.width * Math.min(1, playingRailList.width / Math.max(1, playingRailList.contentWidth))
+                    x: (parent.width - width) * (playingRailList.contentX / Math.max(1, playingRailList.contentWidth - playingRailList.width))
+                    height: 3
+                    radius: 2
+                    color: "#33FFFFFF"
+                    visible: playingRailList.contentWidth > playingRailList.width
                 }
             }
 

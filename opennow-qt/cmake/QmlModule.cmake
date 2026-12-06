@@ -299,6 +299,7 @@ qt_add_qml_module(opennow-qt
         qml/desktop/home/DesktopHomePoster.qml
         qml/desktop/home/DesktopHomeScreen.qml
         qml/desktop/home/DesktopHomeFriendsRail.qml
+        qml/desktop/home/DesktopHomeHeroCarousel.qml
         qml/desktop/home/DesktopHomeShowcase.qml
         qml/desktop/library/DesktopLibraryScreen.qml
         qml/desktop/library/DesktopLibraryCard.qml

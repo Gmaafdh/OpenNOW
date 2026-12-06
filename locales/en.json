@@ -2522,7 +2522,11 @@
       "s_0300": "%1 m",
       "s_0301": "Your profile",
       "s_0302": "View your profile",
-      "s_0303": "Bio, playtime and friends"
+      "s_0303": "Bio, playtime and friends",
+      "s_0304": "My Favorites",
+      "s_0305": "SEE ALL",
+      "s_0306": "Previous",
+      "s_0307": "Slide %1"
   },
   "qt": {
     "s_3247a036": "16:19 | 08/27",
