@@ -360,7 +360,7 @@ FocusScope {
                 id: playingRail
                 width: parent.width
                 height: 44 + root.homeTileHeight
-                Text { text: qsTr("My Favorites"); color: "#FFFFFF"; font.family: Theme.displayFont; font.pixelSize: 16; font.weight: Font.Black; letterSpacing: -0.2 }
+                Text { text: qsTr("My Favorites"); color: "#FFFFFF"; font.family: Theme.displayFont; font.pixelSize: 16; font.weight: Font.Black; font.letterSpacing: -0.2 }
                 Text {
                     anchors.right: parent.right; y: 1
                     text: qsTr("SEE ALL")
