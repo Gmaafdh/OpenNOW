@@ -130,22 +130,39 @@ Item {
             elide: Text.ElideRight
         }
         Row {
-            spacing: 10
+            spacing: 12
 
             DesktopButton {
-                objectName: "homeHeroDetails"
-                primary: true
-                text: qsTr("View details")
-                cornerRadius: 8
-                enabled: root.currentGame !== null
-                onClicked: root.detailsRequested(root.currentGame)
-            }
-            DesktopButton {
                 objectName: "homeHeroPlay"
+                primary: true
+                glyph: "desktop-play-filled.svg"
+                glyphSize: 18
                 text: qsTr("Play")
-                cornerRadius: 8
+                height: DesktopTokens.px(46)
+                leftPadding: DesktopTokens.px(26)
+                rightPadding: DesktopTokens.px(26)
+                cornerRadius: 12
+                font.pixelSize: 13
+                font.capitalization: Font.AllUppercase
+                font.letterSpacing: 0.8
                 enabled: root.currentGame !== null
                 onClicked: root.playRequested(root.currentGame)
+            }
+            DesktopButton {
+                objectName: "homeHeroDetails"
+                onMediaBackground: true
+                glyph: "desktop-info.svg"
+                glyphSize: 18
+                text: qsTr("View details")
+                height: DesktopTokens.px(46)
+                leftPadding: DesktopTokens.px(22)
+                rightPadding: DesktopTokens.px(22)
+                cornerRadius: 12
+                font.pixelSize: 13
+                font.capitalization: Font.AllUppercase
+                font.letterSpacing: 0.8
+                enabled: root.currentGame !== null
+                onClicked: root.detailsRequested(root.currentGame)
             }
         }
     }

@@ -266,6 +266,8 @@ FocusScope {
                     games: root.showcaseGames
                     active: root.active
                     nowMs: root.lastPlayedNowMs
+                    onPlayRequested: game => root.playRequested(game)
+                    onDetailsRequested: game => root.openGame(game)
                 }
             }
 

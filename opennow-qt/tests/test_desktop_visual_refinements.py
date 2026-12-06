@@ -36,6 +36,13 @@ class DesktopVisualRefinementContracts(unittest.TestCase):
         self.assertNotIn("setSelection", carousel)
         self.assertIn("root.focusZone === 0 ? 2 : root.zoneGames(root.focusZone).length", home)
 
+    def test_hero_carousel_actions_reach_the_shell(self) -> None:
+        # The carousel only emits; the home screen must listen, or the CTAs
+        # click into nothing - exactly the dead-button bug this pins.
+        home = qml("desktop/home/DesktopHomeScreen.qml")
+        self.assertIn("onPlayRequested: game => root.playRequested(game)", home)
+        self.assertIn("onDetailsRequested: game => root.openGame(game)", home)
+
     def test_hero_actions_keep_launch_and_details_signals(self) -> None:
         hero = qml("desktop/library/DesktopLibraryHero.qml")
         self.assertIn("signal playRequested(var game)", hero)
