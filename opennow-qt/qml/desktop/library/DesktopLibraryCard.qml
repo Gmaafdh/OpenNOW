@@ -19,7 +19,7 @@ ItemDelegate {
     readonly property int artGutter: DesktopTokens.libraryCardGutter
     readonly property int artWidth: DesktopTokens.libraryCardArtWidth(tileWidth)
     readonly property int artHeight: DesktopTokens.libraryCardArtHeight(tileWidth)
-    readonly property bool cardLifted: hovered || activeFocus || highlighted
+    readonly property bool cardLifted: hovered || activeFocus
     onDownChanged: {
         pressAnimation.stop()
         if (AppController.reducedMotion) {
