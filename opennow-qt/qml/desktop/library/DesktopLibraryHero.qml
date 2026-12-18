@@ -14,6 +14,8 @@ Item {
     property int currentIndex: 0
     property int previousIndex: 0
     property real transition: 1
+    property real slideProgress: 0
+    property int selectedAction: -1
     property double nowMs: Date.now()
 
     readonly property int slideCount: games ? games.length : 0
@@ -21,6 +23,8 @@ Item {
         ? games[Math.max(0, Math.min(currentIndex, slideCount - 1))] : null
     readonly property bool autoCycleActive: root.visible && root.active && root.slideCount > 1
         && !AppController.reducedMotion
+    readonly property bool compactHeight: height < DesktopTokens.px(280)
+    readonly property bool singleLineTitle: height <= DesktopTokens.px(280)
 
     signal playRequested(var game)
     signal detailsRequested(var game)
@@ -32,6 +36,7 @@ Item {
         if (next === currentIndex && transition >= 1)
             return
         transitionAnimation.stop()
+        slideProgress = 0
         previousIndex = currentIndex
         currentIndex = next
         if (AppController.reducedMotion) {
@@ -66,6 +71,17 @@ Item {
         to: 1
         duration: Theme.duration(560)
         easing.type: Easing.OutCubic
+    }
+
+    Connections {
+        target: AppController
+        function onReducedMotionChanged() {
+            if (!AppController.reducedMotion)
+                return
+            transitionAnimation.stop()
+            root.transition = 1
+            root.slideProgress = 0
+        }
     }
 
     Timer {
@@ -159,14 +175,101 @@ Item {
         }
     }
 
-    Column {
+    Item {
+        id: storyDock
+        objectName: "desktopHeroStoryDock"
         anchors.left: parent.left
         anchors.bottom: parent.bottom
         anchors.margins: DesktopTokens.px(20)
+        width: ctaRow.width
+        height: ctaRow.height
+
+        Row {
+            id: ctaRow
+            spacing: 12
+
+            Item {
+                objectName: "desktopHeroPlay"
+                property bool navigationFocus: root.selectedAction === 0
+                width: playButton.implicitWidth
+                height: playButton.height
+                function clicked() { playButton.clicked() }
+
+                DesktopButton {
+                    id: playButton
+                    anchors.fill: parent
+                    primary: true
+                    glyph: "desktop-play-filled.svg"
+                    glyphSize: 18
+                    text: qsTr("Play")
+                    height: DesktopTokens.px(46)
+                    leftPadding: DesktopTokens.px(26)
+                    rightPadding: DesktopTokens.px(26)
+                    cornerRadius: 12
+                    font.pixelSize: 13
+                    font.capitalization: Font.AllUppercase
+                    font.letterSpacing: 0.8
+                    enabled: root.currentGame !== null
+                    onClicked: root.playRequested(root.currentGame)
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    radius: DesktopTokens.px(15)
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.focus
+                    visible: navigationFocus && !playButton.activeFocus
+                }
+            }
+            Item {
+                objectName: "desktopHeroDetails"
+                property bool navigationFocus: root.selectedAction === 1
+                width: detailsButton.implicitWidth
+                height: detailsButton.height
+                function clicked() { detailsButton.clicked() }
+
+                DesktopButton {
+                    id: detailsButton
+                    anchors.fill: parent
+                    onMediaBackground: true
+                    glyph: "desktop-info.svg"
+                    glyphSize: 18
+                    text: qsTr("View details")
+                    height: DesktopTokens.px(46)
+                    leftPadding: DesktopTokens.px(22)
+                    rightPadding: DesktopTokens.px(22)
+                    cornerRadius: 12
+                    font.pixelSize: 13
+                    font.capitalization: Font.AllUppercase
+                    font.letterSpacing: 0.8
+                    enabled: root.currentGame !== null
+                    onClicked: root.detailsRequested(root.currentGame)
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    radius: DesktopTokens.px(15)
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.focus
+                    visible: navigationFocus && !detailsButton.activeFocus
+                }
+            }
+        }
+    }
+
+    Column {
+        objectName: "desktopHeroEditorial"
+        anchors.left: parent.left
+        anchors.leftMargin: DesktopTokens.px(20)
+        anchors.bottom: storyDock.top
+        anchors.bottomMargin: DesktopTokens.px(8)
         width: parent.width - DesktopTokens.px(140)
         spacing: 8
 
         Text {
+            objectName: "desktopHeroTitle"
             width: parent.width
             text: root.currentGame ? String(root.currentGame.title || qsTr("Your library")) : qsTr("Your library")
             color: "#FFFFFF"
@@ -174,6 +277,8 @@ Item {
             font.pixelSize: DesktopTokens.px(40)
             font.weight: Font.Black
             font.letterSpacing: -0.6
+            wrapMode: Text.WordWiseWrap
+            maximumLineCount: root.singleLineTitle ? 1 : 2
             elide: Text.ElideRight
         }
         Text {
@@ -183,42 +288,6 @@ Item {
             font.family: DesktopTokens.bodyFont
             font.pixelSize: DesktopTokens.px(12)
             elide: Text.ElideRight
-        }
-        Row {
-            spacing: 12
-
-            DesktopButton {
-                objectName: "desktopHeroPlay"
-                primary: true
-                glyph: "desktop-play-filled.svg"
-                glyphSize: 18
-                text: qsTr("Play")
-                height: DesktopTokens.px(46)
-                leftPadding: DesktopTokens.px(26)
-                rightPadding: DesktopTokens.px(26)
-                cornerRadius: 12
-                font.pixelSize: 13
-                font.capitalization: Font.AllUppercase
-                font.letterSpacing: 0.8
-                enabled: root.currentGame !== null
-                onClicked: root.playRequested(root.currentGame)
-            }
-            DesktopButton {
-                objectName: "desktopHeroDetails"
-                onMediaBackground: true
-                glyph: "desktop-info.svg"
-                glyphSize: 18
-                text: qsTr("View details")
-                height: DesktopTokens.px(46)
-                leftPadding: DesktopTokens.px(22)
-                rightPadding: DesktopTokens.px(22)
-                cornerRadius: 12
-                font.pixelSize: 13
-                font.capitalization: Font.AllUppercase
-                font.letterSpacing: 0.8
-                enabled: root.currentGame !== null
-                onClicked: root.detailsRequested(root.currentGame)
-            }
         }
     }
 
