@@ -281,7 +281,7 @@ Item {
             font.pixelSize: DesktopTokens.px(40)
             font.weight: Font.Black
             font.letterSpacing: -0.6
-            wrapMode: Text.WordWiseWrap
+            wrapMode: Text.WordWrap
             maximumLineCount: root.singleLineTitle ? 1 : 2
             elide: Text.ElideRight
         }
