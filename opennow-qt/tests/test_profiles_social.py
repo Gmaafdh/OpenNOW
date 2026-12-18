@@ -110,6 +110,9 @@ class ShellSocialSurfaceTest(unittest.TestCase):
         self.assertIn('objectName: "homeHeroCarousel"', CAROUSEL)
         self.assertIn('objectName: "homeFavoritesRow"', HOME)
         self.assertIn('objectName: "homeAmbientBlur"', HOME)
+        # Home shelves wear the library card, so both pages share one tile UI.
+        self.assertIn("DesktopLibraryCard {", HOME)
+        self.assertNotIn("DesktopHomePoster {", HOME)
 
     def test_route_is_registered_where_navigation_is_validated(self) -> None:
         # navigate() refuses anything outside the C++ route list, which is

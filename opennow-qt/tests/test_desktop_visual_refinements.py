@@ -13,20 +13,22 @@ def qml(path: str) -> str:
 class DesktopVisualRefinementContracts(unittest.TestCase):
     def test_hero_has_no_slide_zoom_and_uses_cinematic_fit(self) -> None:
         hero = qml("desktop/library/DesktopLibraryHero.qml")
-        self.assertIn("cinematicFit: true", hero)
-        self.assertIn("alignArtworkRight: true", hero)
-        self.assertNotIn("1.08 - 0.08", hero)
-        self.assertNotRegex(hero, r"(?m)^\s*scale:\s*index === root\.currentIndex")
+        # The library banner now wears the home page's banner language.
+        self.assertIn("fillMode: Image.PreserveAspectCrop", hero)
+        self.assertIn("radius: DesktopTokens.px(18)", hero)
         self.assertIn("duration: Theme.duration(560)", hero)
+        self.assertNotIn("cinematicFit", hero)
+        self.assertNotIn("alignArtworkRight", hero)
 
     def test_home_scroll_is_only_explicit_navigation(self) -> None:
         home = qml("desktop/home/DesktopHomeScreen.qml")
         self.assertIn("function setSelection(zone, index, revealSelection)", home)
         self.assertIn("if (revealSelection === true)", home)
         self.assertNotIn("contentFlick.contentY = 0", home)
+        # Library cards carry their own hover lift, so no pointer path feeds
+        # selection at all anymore - only explicit navigation may reveal.
         pointed = re.findall(r"onPointed:\s*root\.setSelection\(([^\n]+)\)", home)
-        self.assertEqual(len(pointed), 3)
-        self.assertTrue(all("true" not in call for call in pointed))
+        self.assertEqual(len(pointed), 0)
         self.assertIn("root.focusIndex + delta)), true)", home)
         self.assertIn("root.setSelection(nextZone, nextIndex, true)", home)
         # The launcher hero pages on its own and never feeds pointer hover
@@ -53,10 +55,10 @@ class DesktopVisualRefinementContracts(unittest.TestCase):
         self.assertIn('objectName: "desktopHeroDetails"', hero)
         self.assertIn('glyph: "desktop-play-filled.svg"', hero)
         self.assertIn('glyph: "desktop-info.svg"', hero)
-        self.assertIn("down ? 0.965", hero)
-        self.assertIn("visible: action.activeFocus || action.navigationFocus", hero)
-        self.assertIn("navigationFocus: root.selectedAction === 0", hero)
-        self.assertIn("navigationFocus: root.selectedAction === 1", hero)
+        self.assertIn("height: DesktopTokens.px(46)", hero)
+        self.assertIn("font.capitalization: Font.AllUppercase", hero)
+        self.assertIn("primary: true", hero)
+        self.assertIn("onMediaBackground: true", hero)
         showcase = qml("desktop/home/DesktopHomeShowcase.qml")
         self.assertIn("selectedAction: root.selectedAction", showcase)
         self.assertIn("onActionPointed: index => root.actionPointed(index)", showcase)

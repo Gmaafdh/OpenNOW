@@ -68,7 +68,7 @@ FocusScope {
         return Math.max(1, Math.min(fit, 8))
     }
     readonly property int homeTileWidth: Math.max(112, Math.floor((root.railInnerWidth - root.railGap * (root.homeTileCount - 1)) / root.homeTileCount))
-    readonly property int homeTileHeight: Math.round(root.homeTileWidth * 168 / 112) + DesktopTokens.px(46)
+    readonly property int homeTileHeight: DesktopTokens.libraryCardHeight(root.homeTileWidth, true)
 
     function takeGames(source, start, limit) {
         const list = source || []
@@ -343,16 +343,17 @@ FocusScope {
                     y: 30; width: parent.width; spacing: root.railGap
                     Repeater {
                         model: root.takeGames(root.jumpGames, 0, root.homeTileCount)
-                        DesktopHomePoster {
+                        DesktopLibraryCard {
                             required property var modelData
                             required property int index
                             game: modelData
+                            showTitle: true
                             tileWidth: root.homeTileWidth
                             tileHeight: root.homeTileHeight
-                            current: root.focusZone === 1 && root.focusIndex === index
-                            onPointed: root.setSelection(1, index)
-                            onActivated: root.openGame(modelData)
-                            onPlayRequested: root.playRequested(modelData)
+                            highlighted: root.focusZone === 1 && root.focusIndex === index
+                            onClicked: root.openGame(modelData)
+                            onPlayActivated: root.playRequested(modelData)
+                            onDetailsActivated: root.openGame(modelData)
                         }
                     }
                 }
@@ -386,16 +387,17 @@ FocusScope {
                     model: root.favoriteGames
                     Accessible.name: qsTr("My Favorites")
 
-                    delegate: DesktopHomePoster {
+                    DesktopLibraryCard {
                         required property var modelData
                         required property int index
                         game: modelData
+                        showTitle: true
                         tileWidth: root.homeTileWidth
                         tileHeight: root.homeTileHeight
-                        current: root.focusZone === 2 && root.focusIndex === index
-                        onPointed: root.setSelection(2, index)
-                        onActivated: root.openGame(modelData)
-                        onPlayRequested: root.playRequested(modelData)
+                        highlighted: root.focusZone === 2 && root.focusIndex === index
+                        onClicked: root.openGame(modelData)
+                        onPlayActivated: root.playRequested(modelData)
+                        onDetailsActivated: root.openGame(modelData)
                     }
                 }
                 Rectangle {
@@ -426,16 +428,17 @@ FocusScope {
                     y: 30; width: parent.width; spacing: root.railGap
                     Repeater {
                         model: root.takeGames(root.newGames, 0, root.homeTileCount)
-                        DesktopHomePoster {
+                        DesktopLibraryCard {
                             required property var modelData
                             required property int index
                             game: modelData
+                            showTitle: true
                             tileWidth: root.homeTileWidth
                             tileHeight: root.homeTileHeight
-                            current: root.focusZone === 3 && root.focusIndex === index
-                            onPointed: root.setSelection(3, index)
-                            onActivated: root.openGame(modelData)
-                            onPlayRequested: root.playRequested(modelData)
+                            highlighted: root.focusZone === 3 && root.focusIndex === index
+                            onClicked: root.openGame(modelData)
+                            onPlayActivated: root.playRequested(modelData)
+                            onDetailsActivated: root.openGame(modelData)
                         }
                     }
                 }
