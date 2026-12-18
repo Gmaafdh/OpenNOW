@@ -62,6 +62,7 @@ Item {
         previousIndex = 0
         currentIndex = 0
         transition = 1
+        slideProgress = 0
     }
 
     NumberAnimation {
@@ -179,8 +180,9 @@ Item {
         id: storyDock
         objectName: "desktopHeroStoryDock"
         anchors.left: parent.left
+        anchors.leftMargin: DesktopTokens.px(20)
         anchors.bottom: parent.bottom
-        anchors.margins: DesktopTokens.px(20)
+        anchors.bottomMargin: DesktopTokens.px(20)
         width: ctaRow.width
         height: ctaRow.height
 
@@ -189,6 +191,7 @@ Item {
             spacing: 12
 
             Item {
+                id: playAction
                 objectName: "desktopHeroPlay"
                 property bool navigationFocus: root.selectedAction === 0
                 width: playButton.implicitWidth
@@ -219,10 +222,11 @@ Item {
                     color: "transparent"
                     border.width: 2
                     border.color: Theme.focus
-                    visible: navigationFocus && !playButton.activeFocus
+                    visible: playAction.navigationFocus && !playButton.activeFocus
                 }
             }
             Item {
+                id: detailsAction
                 objectName: "desktopHeroDetails"
                 property bool navigationFocus: root.selectedAction === 1
                 width: detailsButton.implicitWidth
@@ -253,7 +257,7 @@ Item {
                     color: "transparent"
                     border.width: 2
                     border.color: Theme.focus
-                    visible: navigationFocus && !detailsButton.activeFocus
+                    visible: detailsAction.navigationFocus && !detailsButton.activeFocus
                 }
             }
         }

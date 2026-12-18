@@ -387,7 +387,7 @@ FocusScope {
                     model: root.favoriteGames
                     Accessible.name: qsTr("My Favorites")
 
-                    DesktopLibraryCard {
+                    delegate: DesktopLibraryCard {
                         required property var modelData
                         required property int index
                         game: modelData
